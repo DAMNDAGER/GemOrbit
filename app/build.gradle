@@ -1,0 +1,69 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    compileSdk 35
+    namespace 'com.blaze.geminiftl'
+    android.buildFeatures.buildConfig true
+    defaultConfig {
+        applicationId "com.blaze.geminiftl.pro"
+        minSdk 21
+        targetSdk 35
+        versionCode 10004  //major * 10000 + minor * 100 + patch, kept in sync with versionName by the Build APK workflow
+        versionName "1.0.4"
+        //The diagnostics button is only built in when the workflow runs with its Diagnostics box ticked (-Pdiagnostics=true)
+        buildConfigField "boolean", "DIAGNOSTICS", (project.findProperty("diagnostics") == "true").toString()
+    }
+
+    signingConfigs {
+        //Fixed key from the repository secrets. Every build is then signed by the same key and installs over the last one.
+        //Without KEYSTORE_FILE (local builds) Gradle uses its own debug key.
+        ci {
+            def keystore = System.getenv("KEYSTORE_FILE")
+            if (keystore) {
+                storeFile file(keystore)
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS")
+                keyPassword System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            if (System.getenv("KEYSTORE_FILE")) signingConfig signingConfigs.ci
+        }
+        release {
+            if (System.getenv("KEYSTORE_FILE")) signingConfig signingConfigs.ci
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    
+    dependenciesInfo {
+        //Google-encrypted dependency metadata is useless to F-Droid and other non-Play stores
+        includeInApk = false
+        includeInBundle = false
+    }
+
+    lintOptions {
+        disable "MissingTranslation" // Translation is crowd-sourced, so this lint warning is useless
+    }
+}
+
+dependencies {
+    //kotlin-stdlib 1.8 already contains jdk7 and jdk8. Older jdk7/jdk8 artifacts from other libraries would duplicate its classes.
+    constraints {
+        implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22')
+        implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22')
+    }
+
+    implementation 'androidx.core:core:1.13.1'  //FileProvider for camera capture
+    implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'com.github.woheller69:FreeDroidWarn:V1.12'
+}

@@ -1,0 +1,169 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Create a release
+        type: boolean
+        default: false
+      bump:
+        description: Bump the version for the release (1.0.0 to 1.0.1 ... 1.0.9 to 1.1.0). Only used with Create a release
+        type: boolean
+        default: false
+      diagnostics:
+        description: Add the diagnostics button (data report, request log, blocker switch). For testing only, the file name ends in -diagnostics
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Version
+        id: ver
+        env:
+          RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}
+          BUMP: ${{ github.event_name == 'workflow_dispatch' && inputs.release && inputs.bump }}
+          DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnostics }}
+        run: |
+          g=app/build.gradle
+          cur=$(sed -nE 's/^[[:space:]]*versionName[[:space:]]+"([^"]+)".*/\1/p' "$g" | head -n1)
+          [[ "$cur" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || { echo "::error::versionName in $g must look like 1.0.0, found '$cur'"; exit 1; }
+          major=${BASH_REMATCH[1]}
+          minor=${BASH_REMATCH[2]}
+          patch=${BASH_REMATCH[3]}
+          if [ "$BUMP" = "true" ]; then
+            patch=$((patch + 1))
+            if [ "$patch" -gt 9 ]; then patch=0; minor=$((minor + 1)); fi
+            if [ "$minor" -gt 9 ]; then minor=0; major=$((major + 1)); fi
+          fi
+          name="$major.$minor.$patch"
+          code=$((major * 10000 + minor * 100 + patch))
+          sed -i -E "s/^([[:space:]]*versionName[[:space:]]+\")[^\"]*(\".*)/\1$name\2/; s/^([[:space:]]*versionCode[[:space:]]+)[0-9]+(.*)/\1$code\2/" "$g"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "tag=v$name" >> "$GITHUB_OUTPUT"
+          suffix=""
+          if [ "$DIAGNOSTICS" = "true" ]; then suffix="-diagnostics"; fi
+          echo "apk=Gemini-Lite-Pro-v$name$suffix.apk" >> "$GITHUB_OUTPUT"
+          echo "diagnostics=$DIAGNOSTICS" >> "$GITHUB_OUTPUT"
+          echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
+          echo "bump=$BUMP" >> "$GITHUB_OUTPUT"
+          echo "Building $name (build $code)"
+
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            [ -n "${!v}" ] || { echo "::error::Repository secret $v is missing. Without a fixed key every build gets a new signature and cannot update an installed app."; exit 1; }
+          done
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: 17
+          distribution: temurin
+          cache: gradle
+
+      - name: Build Release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          DIAGNOSTICS: ${{ steps.ver.outputs.diagnostics }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon -Pdiagnostics="$DIAGNOSTICS"
+
+      - name: Collect APK
+        env:
+          APK: ${{ steps.ver.outputs.apk }}
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/*.apk "out/$APK"
+
+      - name: Check signature
+        env:
+          APK: ${{ steps.ver.outputs.apk }}
+        run: |
+          tool=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n1)
+          "$tool" verify --print-certs "out/$APK" > cert.txt
+          grep -E "certificate (DN|SHA-256)" cert.txt
+          if grep -q "Android Debug" cert.txt; then
+            echo "::error::APK is signed with the throwaway debug key, not the fixed key"
+            exit 1
+          fi
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
+        with:
+          path: out/${{ steps.ver.outputs.apk }}
+          archive: false
+
+      - name: Commit version bump
+        if: steps.ver.outputs.bump == 'true'
+        env:
+          VNAME: ${{ steps.ver.outputs.name }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/build.gradle
+          git commit -m "Release v$VNAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"
+
+      - name: Write changelog
+        if: steps.ver.outputs.release == 'true'
+        env:
+          VNAME: ${{ steps.ver.outputs.name }}
+          VCODE: ${{ steps.ver.outputs.code }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          prev=$(git tag --list 'v[0-9]*' --sort=-v:refname | grep -vx "$TAG" | head -n1 || true)
+          {
+            echo "- **Version:** $VNAME (build $VCODE)"
+            echo
+            echo "### Changes"
+            echo
+            if [ -n "$prev" ]; then
+              git log "$prev..HEAD" --no-merges --pretty='- %s' | grep -v '^- Release v' || true
+            else
+              echo "- **Floating Element Blocker.** Shield button decoupled from Gemini DOM into an independent draggable edge-snapping floating dock, fixing Agent page UI glitches and sidebar scrolling."
+              echo "- **Independent Package ID.** Uses \`com.blaze.geminiftl.pro\` so it can be installed alongside the original app."
+              echo "- **Fixed Release Signing Key.** Every build produces a consistently signed Release APK for seamless in-place updates."
+              echo "- Based on [BlazeFTL/GeminiAssist-FTL](https://github.com/BlazeFTL/GeminiAssist-FTL) (GPL-3.0)."
+            fi
+          } > notes.md
+
+      - name: Publish release
+        if: steps.ver.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VNAME: ${{ steps.ver.outputs.name }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          APK: ${{ steps.ver.outputs.apk }}
+        run: |
+          gh release delete "$TAG" --cleanup-tag --yes 2>/dev/null || true
+          gh release create "$TAG" "out/$APK" \
+            --title "Gemini-Lite Pro v$VNAME" \
+            --notes-file notes.md \
+            --target "$(git rev-parse HEAD)" \
+            --latest

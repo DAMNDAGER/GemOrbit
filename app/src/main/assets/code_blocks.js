@@ -1,0 +1,337 @@
+(() => {
+  'use strict';
+
+  if (window.top !== window || window.__ftlCodeBlocks) return;
+  window.__ftlCodeBlocks = true;
+
+  const LINES = 10;
+  const NS = 'http://www.w3.org/2000/svg';
+  const FS_D = 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5';
+  const BACK_D = 'M15 18l-6-6 6-6';
+  const MONO = '"JetBrains Mono","Fira Code","Cascadia Code",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace';
+  const SANS = 'ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
+
+  const css = `
+code-block{--ftl-fs:13px;--ftl-lh:1.6;--ftl-px:16px;--ftl-py:12px;--ftl-lines:${LINES};--ftl-d:2;--ftl-gw:calc(var(--ftl-d) * 1ch + 30px);display:block!important;margin:12px 0!important;width:auto!important;max-width:none!important;transform:none!important}
+code-block .code-block{display:block!important;width:auto!important;max-width:none!important;transform:none!important;background:#fff!important;border:1px solid #e5e7eb!important;border-radius:12px!important;box-shadow:0 1px 2px rgba(15,23,42,.05)!important;overflow:hidden!important;color:#1f2937!important;padding:0!important;margin:0!important}
+code-block .code-block>*{margin-left:0!important;margin-right:0!important;max-width:none!important;transform:none!important}
+code-block .code-block-decoration{display:flex!important;align-items:center!important;justify-content:space-between!important;box-sizing:border-box!important;width:100%!important;min-height:44px!important;margin:0!important;padding:2px 6px 2px 16px!important;border-radius:0!important;background:#f6f7f9!important;border-bottom:1px solid #e5e7eb!important;color:#64748b!important;--gem-sys-color--on-surface:#64748b;--mat-icon-button-icon-color:#64748b}
+code-block .code-block-decoration>span{display:inline-flex!important;align-items:center!important;font:500 13px/1 ${SANS}!important;letter-spacing:0!important;text-transform:none!important;color:#475569!important}
+code-block .ftl-btns{display:flex!important;align-items:center!important;margin:0!important;padding:0!important}
+code-block .code-block-decoration button,code-block .code-block-decoration button *{color:#64748b!important}
+code-block .code-block-decoration .mat-mdc-icon-button{border-radius:50%!important;align-self:center!important;margin:0!important}
+code-block .code-block-decoration .mat-mdc-icon-button:hover,code-block .ftl-collapse-btn:hover,code-block .ftl-x:hover{background:rgba(15,23,42,.07)!important}
+code-block .ftl-collapse-btn,code-block .ftl-x{all:unset;box-sizing:border-box;display:inline-flex;flex:none;align-items:center;justify-content:center;align-self:center;width:40px;height:40px;border-radius:50%;cursor:pointer;color:#64748b;-webkit-tap-highlight-color:transparent}
+code-block .ftl-collapse-btn svg,code-block .ftl-x svg{width:22px;height:22px}
+code-block .ftl-x{display:none}
+code-block[data-ftl="short"] .ftl-collapse-btn{display:none!important}
+code-block .formatted-code-block-internal-container,code-block .animated-opacity,code-block .ftl-host{position:relative;margin:0!important;padding:0!important;border-radius:0!important;background:transparent!important;overflow:visible!important;max-height:none!important}
+code-block .ftl-host{display:grid!important;grid-template-columns:var(--ftl-gw) minmax(0,1fr)!important;align-items:stretch!important}
+code-block .ftl-host>*{grid-column:1/-1}
+code-block .ftl-host>.ftl-gutter{grid-column:1;position:relative;min-width:0;overflow:hidden;box-sizing:border-box;background:#fff;border-right:1px solid #f1f5f9;-webkit-user-select:none;user-select:none;pointer-events:none}
+code-block .ftl-host>.ftl-gutter>div{position:absolute;top:0;left:0;right:0;box-sizing:border-box;padding:var(--ftl-py) 10px var(--ftl-py) 14px;color:#a3aab8;font-family:${MONO};font-size:var(--ftl-fs);line-height:var(--ftl-lh);text-align:right;white-space:pre}
+code-block .ftl-host>pre{grid-column:2;min-width:0!important}
+code-block pre{box-sizing:border-box!important;width:auto!important;max-width:none!important;margin:0!important;padding:var(--ftl-py) 0!important;border-radius:0!important;background:#fff!important;overflow:auto!important;scrollbar-width:thin;scrollbar-color:#cbd5e1 transparent}
+code-block pre,code-block pre code,code-block code.formatted{font-family:${MONO}!important;font-size:var(--ftl-fs)!important;line-height:var(--ftl-lh)!important;color:#1f2937!important;background:transparent!important;white-space:pre!important;tab-size:4}
+code-block pre code{display:block!important;box-sizing:border-box!important;width:max-content!important;min-width:100%!important;margin:0!important;padding:0 var(--ftl-px) 0 6px!important;border:0!important;overflow:visible!important}
+code-block pre span{background:transparent!important;font-size:inherit!important;line-height:inherit!important}
+code-block[data-ftl="collapsed"] pre{max-height:calc(var(--ftl-lines) * var(--ftl-fs) * var(--ftl-lh) + var(--ftl-py))!important;padding-bottom:0!important;overflow-y:hidden!important;scrollbar-width:none}
+code-block[data-ftl="collapsed"] pre::-webkit-scrollbar{display:none}
+code-block .ftl-more{display:none;align-items:center;justify-content:center;gap:6px;padding:10px 12px;border-top:1px solid #e5e7eb;background:#f6f7f9;color:#64748b;font:500 12px/1 ${SANS};cursor:pointer;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+code-block[data-ftl="collapsed"] .ftl-more{display:flex}
+code-block .ftl-more:hover{background:#eef0f4;color:#4f46e5}
+code-block .ftl-more svg{width:14px;height:14px}
+code-block[data-ftl="full"]{position:fixed!important;inset:0!important;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;border:0!important;background:#fff!important;overflow:hidden!important;overscroll-behavior:contain;z-index:2147483000}
+code-block[data-ftl="full"]::backdrop{background:transparent}
+code-block[data-ftl="full"] .code-block{height:100%!important;border:0!important;border-radius:0!important;box-shadow:none!important;overflow-x:hidden!important;overflow-y:auto!important;overscroll-behavior:contain}
+code-block[data-ftl="full"] .ftl-host{display:block!important}
+code-block[data-ftl="full"] .ftl-host::after{content:"";display:block;clear:both}
+code-block[data-ftl="full"] .code-block-decoration{position:sticky!important;top:0;z-index:5;justify-content:flex-start!important;padding-left:6px!important}
+code-block[data-ftl="full"] .code-block-decoration>span{flex:1 1 auto;min-width:0;margin-left:4px}
+code-block[data-ftl="full"] .ftl-collapse-btn{display:none!important}
+code-block[data-ftl="full"] .ftl-x{display:inline-flex}
+code-block[data-ftl="full"] .ftl-host>.ftl-gutter{float:left;width:var(--ftl-gw)}
+code-block[data-ftl="full"] .ftl-host>.ftl-gutter>div{position:static}
+code-block[data-ftl="full"] .ftl-host>pre{overflow-x:auto!important;overflow-y:hidden!important}
+code-block ::selection{background:#c7d2fe}
+code-block .hljs-keyword,code-block .hljs-doctag,code-block .hljs-selector-tag,code-block .hljs-template-tag{color:#6d28d9!important}
+code-block .hljs-title,code-block .hljs-title.function_,code-block .hljs-section{color:#1d4ed8!important}
+code-block .hljs-title.class_,code-block .hljs-built_in,code-block .hljs-type,code-block .hljs-class .hljs-title{color:#0e7490!important}
+code-block .hljs-string,code-block .hljs-regexp,code-block .hljs-meta .hljs-string,code-block .hljs-template-variable{color:#0f766e!important}
+code-block .hljs-number,code-block .hljs-literal,code-block .hljs-symbol,code-block .hljs-bullet{color:#b45309!important}
+code-block .hljs-attr,code-block .hljs-attribute,code-block .hljs-property,code-block .hljs-selector-class,code-block .hljs-selector-id,code-block .hljs-selector-attr,code-block .hljs-selector-pseudo{color:#0369a1!important}
+code-block .hljs-variable,code-block .hljs-params,code-block .hljs-subst,code-block .hljs-operator,code-block .hljs-punctuation{color:#334155!important}
+code-block .hljs-tag,code-block .hljs-name{color:#15803d!important}
+code-block .hljs-meta,code-block .hljs-meta .hljs-keyword{color:#64748b!important}
+code-block .hljs-comment,code-block .hljs-quote,code-block .hljs-code,code-block .hljs-formula{color:#64748b!important;font-style:italic}
+code-block .hljs-emphasis{font-style:italic}
+code-block .hljs-strong{font-weight:700}
+code-block .hljs-addition{color:#15803d!important;background:#dcfce7!important}
+code-block .hljs-deletion{color:#b91c1c!important;background:#fee2e2!important}
+`;
+
+  const whenRoot = (fn) => {
+    if (document.documentElement) {
+      fn();
+      return;
+    }
+    const o = new MutationObserver(() => {
+      if (document.documentElement) {
+        o.disconnect();
+        fn();
+      }
+    });
+    o.observe(document, { childList: true });
+  };
+
+  whenRoot(() => {
+    const st = document.createElement('style');
+    st.textContent = css;
+    (document.head || document.documentElement).appendChild(st);
+  });
+
+  const icon = (d) => {
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+    return svg;
+  };
+
+  let fs = null;
+  let ph = null;
+  let pushed = false;
+  let skip = false;
+
+  const openFs = (block) => {
+    if (fs) return;
+    const h = block.getBoundingClientRect().height;
+    ph = document.createElement('div');
+    ph.style.cssText = 'height:' + h + 'px;margin:12px 0;pointer-events:none';
+    block.before(ph);
+    fs = block;
+    block.dataset.ftl = 'full';
+    if (typeof block.showPopover === 'function') {
+      block.setAttribute('popover', 'manual');
+      try {
+        block.showPopover();
+      } catch (_) {}
+    }
+    let st = {};
+    try {
+      st = Object.assign({}, history.state);
+    } catch (_) {}
+    st.ftlFs = 1;
+    try {
+      history.pushState(st, '');
+      pushed = true;
+    } catch (_) {}
+    const sc = block.querySelector('.code-block');
+    if (sc) sc.scrollTop = 0;
+  };
+
+  const closeFs = () => {
+    const block = fs;
+    if (!block) return;
+    fs = null;
+    if (block.hasAttribute('popover')) {
+      try {
+        block.hidePopover();
+      } catch (_) {}
+      block.removeAttribute('popover');
+    }
+    if (ph) {
+      ph.remove();
+      ph = null;
+    }
+    apply(block);
+  };
+
+  const exitFs = () => {
+    if (!fs) return;
+    closeFs();
+    if (pushed) {
+      pushed = false;
+      skip = true;
+      history.back();
+      setTimeout(() => {
+        skip = false;
+      }, 700);
+    }
+  };
+
+  window.addEventListener(
+    'popstate',
+    (e) => {
+      if (skip) {
+        skip = false;
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (fs) {
+        pushed = false;
+        closeFs();
+        e.stopImmediatePropagation();
+      }
+    },
+    true
+  );
+
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (fs && e.key === 'Escape') {
+        e.stopPropagation();
+        exitFs();
+      }
+    },
+    true
+  );
+
+  const apply = (block) => {
+    const head = block.querySelector('.code-block-decoration');
+    const pre = block.querySelector('pre');
+    if (!head || !pre) return;
+
+    const anchor = head.querySelector('.download-button') || head.querySelector('.copy-button');
+
+    if (anchor && anchor.parentNode !== head && !anchor.parentNode.classList.contains('ftl-btns')) {
+      anchor.parentNode.classList.add('ftl-btns');
+    }
+
+    let x = head.querySelector('.ftl-x');
+    if (!x) {
+      x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'ftl-x';
+      x.title = 'Back';
+      x.setAttribute('aria-label', 'Back');
+      x.appendChild(icon(BACK_D));
+      x.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        exitFs();
+      });
+      head.prepend(x);
+    }
+
+    let btn = head.querySelector('.ftl-collapse-btn');
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ftl-collapse-btn';
+      btn.title = 'Fullscreen';
+      btn.setAttribute('aria-label', 'Fullscreen');
+      btn.appendChild(icon(FS_D));
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openFs(block);
+      });
+    }
+    if (anchor) {
+      if (btn.nextElementSibling !== anchor) anchor.parentNode.insertBefore(btn, anchor);
+    } else if (btn.parentNode !== head) {
+      head.appendChild(btn);
+    }
+
+    if (anchor && !btn.dataset.sized) {
+      const r = anchor.getBoundingClientRect();
+      if (r.width >= 28 && r.width <= 56 && r.height >= 28 && r.height <= 56) {
+        btn.style.width = x.style.width = r.width + 'px';
+        btn.style.height = x.style.height = r.height + 'px';
+        btn.dataset.sized = '1';
+      }
+    }
+
+    let more = block.querySelector('.ftl-more');
+    if (!more) {
+      more = document.createElement('div');
+      more.className = 'ftl-more';
+      more.setAttribute('role', 'button');
+      more.appendChild(document.createElement('span'));
+      more.appendChild(icon(FS_D));
+      more.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openFs(block);
+      });
+    }
+    const host = pre.closest('.formatted-code-block-internal-container') || pre.parentNode;
+    if (host.nextElementSibling !== more) host.after(more);
+
+    const text = pre.textContent.replace(/\s+$/, '');
+    let lines = 0;
+    if (text) {
+      lines = 1;
+      for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) lines++;
+    }
+
+    const parent = pre.parentNode;
+    if (!parent.classList.contains('ftl-host')) parent.classList.add('ftl-host');
+
+    let gutter = parent.querySelector(':scope > .ftl-gutter');
+    if (!gutter) {
+      gutter = document.createElement('div');
+      gutter.className = 'ftl-gutter';
+      gutter.setAttribute('aria-hidden', 'true');
+      gutter.appendChild(document.createElement('div'));
+    }
+    if (gutter.nextSibling !== pre) parent.insertBefore(gutter, pre);
+
+    const total = Math.max(lines, 1);
+    if (gutter.dataset.n !== String(total)) {
+      gutter.dataset.n = String(total);
+      let nums = '1';
+      for (let i = 2; i <= total; i++) nums += '\n' + i;
+      gutter.firstChild.textContent = nums;
+    }
+
+    const digits = String(Math.max(2, String(total).length));
+    if (block.dataset.ftlD !== digits) {
+      block.dataset.ftlD = digits;
+      block.style.setProperty('--ftl-d', digits);
+    }
+
+    const state = lines <= LINES ? 'short' : fs === block ? 'full' : 'collapsed';
+    if (block.dataset.ftl !== state) block.dataset.ftl = state;
+
+    const hidden = lines - LINES;
+    const label = 'Show ' + hidden + ' more line' + (hidden === 1 ? '' : 's');
+    const span = more.firstChild;
+    if (hidden > 0 && span.textContent !== label) span.textContent = label;
+  };
+
+  let queued = false;
+  const run = () => {
+    queued = false;
+    if (fs && !fs.isConnected) {
+      fs = null;
+      pushed = false;
+      if (ph) {
+        ph.remove();
+        ph = null;
+      }
+    }
+    document.querySelectorAll('code-block').forEach(apply);
+  };
+  const schedule = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(run);
+  };
+
+  whenRoot(() => {
+    new MutationObserver(schedule).observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      characterData: true
+    });
+    schedule();
+  });
+})();

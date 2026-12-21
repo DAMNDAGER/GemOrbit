@@ -1,0 +1,21 @@
+<resources>
+    <string name="error_copy">請手動選取並複製文字</string>
+    <!-- StarDialog -->
+    
+    <string name="dialog_OK_button">確定</string>
+    <string name="dialog_NO_button">否</string>
+    <string name="dialog_Later_button">稍後再說</string>
+    <string name="dialog_StarOnGitHub">您喜歡這個應用程式嗎？請在GitHub上給個星星。</string>
+    <string name="download">下載開始了：</string>
+    <string name="download_saved">已儲存至下載：</string>
+    <string name="download_failed">下載失敗</string>
+    <string name="no_app_for_link">找不到可開啟此連結的應用程式</string>
+    <string name="all_urls">所有URL都允許</string>
+    <string name="urls_restricted">URL受到限制</string>
+    <string name="url_copied">URL已複製</string>
+    <!-- Reset chat, long press the restrict button -->
+    <string name="reset_chat">重設對話</string>
+    <string name="reset_chat_confirm">這將清除 Cookie、快取和網站資料，並使您登出。是否繼續？</string>
+    <string name="reset_chat_done">對話已重設</string>
+    <string name="mic_permission_denied">麥克風權限遭拒</string>
+</resources>
