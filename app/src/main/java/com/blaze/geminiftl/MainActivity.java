@@ -141,11 +141,15 @@ public class MainActivity extends Activity {
     private volatile boolean vpnConnected = false;
     private ConnectivityManager.NetworkCallback vpnCallback;
     private boolean vpnCallbackRegistered = false;
+    private Object backInvokedCallback;
 
     // System bar color sync (throttled for 120Hz displays to avoid GPU readback jank)
     private final android.os.Handler barHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable barSampler = this::sampleBars;
     private final Runnable splashTimeout = this::dismissSplash;
+    private final Runnable progressTimeout = () -> {
+        if (loadingProgress != null) loadingProgress.setVisibility(View.GONE);
+    };
     private android.graphics.Bitmap barPixel;
     private boolean barSampling = false;
     private int pageColor = 0xFFFAF9F9;
@@ -202,6 +206,14 @@ public class MainActivity extends Activity {
         configureWebView(chatWebView);
         registerVpnMonitor();
 
+        // Android 13+ / 15 predictive back gesture support (HyperOS 2 edge-swipe back)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            android.window.OnBackInvokedCallback cb = this::handleBack;
+            backInvokedCallback = cb;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+        }
+
         focusPromptPending = isAssistIntent(getIntent());
         String incomingQuote = extractIncomingText(getIntent());
         if (incomingQuote != null) pendingQuoteText = incomingQuote;
@@ -228,6 +240,7 @@ public class MainActivity extends Activity {
             public void onProgressChanged(WebView view, int newProgress) {
                 if (loadingProgress != null && !waitingForVpn) {
                     if (newProgress >= 96) {
+                        barHandler.removeCallbacks(progressTimeout);
                         loadingProgress.setVisibility(View.GONE);
                     } else {
                         if (loadingProgress.getVisibility() != View.VISIBLE) {
@@ -294,6 +307,18 @@ public class MainActivity extends Activity {
         });
 
         wv.setWebViewClient(new WebViewClient() {
+            @TargetApi(Build.VERSION_CODES.N)
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return request != null && request.getUrl() != null && handleExternalScheme(request.getUrl().toString());
+            }
+
+            @SuppressWarnings("deprecation")
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return handleExternalScheme(url);
+            }
+
             @Override
             public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 return TrackerBlocker.intercept(request);
@@ -311,6 +336,8 @@ public class MainActivity extends Activity {
                 if (loadingProgress != null && !waitingForVpn) {
                     loadingProgress.setVisibility(View.VISIBLE);
                     loadingProgress.setProgress(12);
+                    barHandler.removeCallbacks(progressTimeout);
+                    barHandler.postDelayed(progressTimeout, 15000);
                 }
             }
 
@@ -318,6 +345,7 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 Diagnostics.pageFinished(url);
+                barHandler.removeCallbacks(progressTimeout);
                 if (loadingProgress != null) loadingProgress.setVisibility(View.GONE);
                 dismissSplash();
                 if (!mainFrameError) {
@@ -347,6 +375,7 @@ public class MainActivity extends Activity {
                 mainFrameError = true;
                 failedUrl = request.getUrl() != null ? request.getUrl().toString() : initialUrl();
                 dismissSplash();
+                barHandler.removeCallbacks(progressTimeout);
                 if (loadingProgress != null) loadingProgress.setVisibility(View.GONE);
                 if (!isVpnNow() && !bypassVpnCheck) {
                     waitingForVpn = true;
@@ -375,21 +404,9 @@ public class MainActivity extends Activity {
                 downloadBlob(url, URLUtilCompat.getFilenameFromContentDisposition(contentDisposition), mimetype);
                 return;
             }
-            Uri source = Uri.parse(url);
-            Log.d(TAG, "DownloadManager: " + url);
-            DownloadManager.Request request = new DownloadManager.Request(source);
-            request.addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url));
-            request.addRequestHeader("Accept", "text/html, application/xhtml+xml, *" + "/" + "*");
-            request.addRequestHeader("Accept-Language", "en-US,en;q=0.7,he;q=0.3");
-            request.addRequestHeader("Referer", url);
-            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             String filename = URLUtilCompat.getFilenameFromContentDisposition(contentDisposition);
             if (filename == null) filename = URLUtilCompat.guessFileName(url, contentDisposition, mimetype);
-            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename);
-            Toast.makeText(this, getString(R.string.download) + "\n" + filename, Toast.LENGTH_SHORT).show();
-            DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-            assert dm != null;
-            dm.enqueue(request);
+            enqueueHttpDownload(url, userAgent, filename);
         });
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
@@ -521,10 +538,55 @@ public class MainActivity extends Activity {
         if (chatWebView != null) chatWebView.loadUrl(target);
     }
 
+    private boolean handleExternalScheme(String url) {
+        if (url == null || url.isEmpty()) return false;
+        String lower = url.toLowerCase(Locale.US);
+        if (lower.startsWith("http://") || lower.startsWith("https://")
+                || lower.startsWith("about:") || lower.startsWith("blob:")
+                || lower.startsWith("data:") || lower.startsWith("javascript:")) {
+            return false;
+        }
+        try {
+            Intent intent = lower.startsWith("intent:")
+                    ? Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
+                    : new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            intent.setComponent(null);
+            intent.setSelector(null);
+            startActivity(intent);
+        } catch (Exception e) {
+            Log.w(TAG, "[handleExternalScheme] " + url, e);
+            Toast.makeText(context, R.string.no_app_for_link, Toast.LENGTH_SHORT).show();
+        }
+        return true;
+    }
+
+    private void enqueueHttpDownload(String url, String userAgent, String filename) {
+        try {
+            Uri source = Uri.parse(url);
+            Log.d(TAG, "DownloadManager: " + url);
+            DownloadManager.Request request = new DownloadManager.Request(source);
+            String cookie = CookieManager.getInstance().getCookie(url);
+            if (cookie != null) request.addRequestHeader("Cookie", cookie);
+            if (userAgent != null && !userAgent.isEmpty()) request.addRequestHeader("User-Agent", userAgent);
+            request.addRequestHeader("Accept", "text/html, application/xhtml+xml, *" + "/" + "*");
+            request.addRequestHeader("Accept-Language", "en-US,en;q=0.7,he;q=0.3");
+            request.addRequestHeader("Referer", url);
+            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename);
+            DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            if (dm == null) throw new IOException("DownloadManager unavailable");
+            dm.enqueue(request);
+            Toast.makeText(this, getString(R.string.download) + "\n" + filename, Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            downloadFailed(e);
+        }
+    }
+
     // ---- VPN transport awareness (standard Android ConnectivityManager, zero personal/device info)
 
     private void registerVpnMonitor() {
-        vpnConnected = isVpnActive();
+        vpnConnected = isVpnActive(null);
         ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
         if (cm == null) return;
         try {
@@ -536,6 +598,7 @@ public class MainActivity extends Activity {
                 @Override
                 public void onAvailable(Network network) {
                     vpnConnected = true;
+                    bypassVpnCheck = false;
                     runOnUiThread(() -> {
                         if (isForeground && waitingForVpn) {
                             startInitialLoad();
@@ -545,7 +608,7 @@ public class MainActivity extends Activity {
 
                 @Override
                 public void onLost(Network network) {
-                    vpnConnected = isVpnActive();
+                    vpnConnected = isVpnActive(network);
                 }
             };
             cm.registerNetworkCallback(req, vpnCallback);
@@ -566,13 +629,13 @@ public class MainActivity extends Activity {
         vpnCallback = null;
     }
 
-    private boolean isVpnActive() {
+    private boolean isVpnActive(Network excluded) {
         ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
         if (cm == null) return false;
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 Network active = cm.getActiveNetwork();
-                if (active != null) {
+                if (active != null && !active.equals(excluded)) {
                     NetworkCapabilities caps = cm.getNetworkCapabilities(active);
                     if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return true;
                 }
@@ -581,6 +644,7 @@ public class MainActivity extends Activity {
             Network[] all = cm.getAllNetworks();
             if (all != null) {
                 for (Network net : all) {
+                    if (net == null || net.equals(excluded)) continue;
                     NetworkCapabilities caps = cm.getNetworkCapabilities(net);
                     if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return true;
                 }
@@ -592,7 +656,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean isVpnNow() {
-        return vpnConnected || isVpnActive();
+        return vpnConnected || isVpnActive(null);
     }
 
     // ---- Native splash skeleton & status overlays
@@ -722,6 +786,11 @@ public class MainActivity extends Activity {
         if (chatWebView != null) {
             chatWebView.resumeTimers();
             chatWebView.onResume();
+            if (loadingProgress != null && loadingProgress.getVisibility() == View.VISIBLE
+                    && (chatWebView.getProgress() >= 96 || mainFrameError)) {
+                barHandler.removeCallbacks(progressTimeout);
+                loadingProgress.setVisibility(View.GONE);
+            }
         }
         if (pendingRecoveryUrl != null) {
             String url = pendingRecoveryUrl;
@@ -773,6 +842,15 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         barHandler.removeCallbacks(barSampler);
         barHandler.removeCallbacks(splashTimeout);
+        barHandler.removeCallbacks(progressTimeout);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
+            try {
+                getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                        (android.window.OnBackInvokedCallback) backInvokedCallback);
+            } catch (Exception ignored) {
+            }
+            backInvokedCallback = null;
+        }
         unregisterVpnMonitor();
         if (chatWebView != null) {
             if (rootContainer != null) rootContainer.removeView(chatWebView);
@@ -903,9 +981,11 @@ public class MainActivity extends Activity {
         if (quoted.isEmpty()) return;
         chatWebView.requestFocus();
         String js = "(function(q){var n=0;function run(){"
+                + "if(window.matchMedia('(max-width: 840px)').matches){var bd=document.querySelector('.mat-drawer-backdrop.mat-drawer-shown,.mat-sidenav-backdrop.mat-drawer-shown');if(bd)bd.click();}"
                 + "var ed=document.querySelector('rich-textarea .ql-editor,.ql-editor[contenteditable=\"true\"],textarea');"
                 + "if(!ed){if(++n<60)setTimeout(run,250);return;}"
                 + "try{var s=window.getSelection();if(s&&s.rangeCount)s.removeAllRanges();}catch(e){}"
+                + "try{ed.scrollIntoView({block:'nearest'});}catch(e){}"
                 + "ed.click();ed.focus();"
                 + "if(ed.tagName==='TEXTAREA'){"
                 + "var cur=ed.value||'';var pre=cur&&!/\\n$/.test(cur)?'\\n':'';"
@@ -1196,7 +1276,7 @@ public class MainActivity extends Activity {
             finish();
             return;
         }
-        chatWebView.evaluateJavascript("(function(){function v(e){var r=e.getBoundingClientRect(),c=getComputedStyle(e);return r.width>0&&r.height>0&&c.visibility!=='hidden'&&c.display!=='none';}var b=document.querySelectorAll('.mat-drawer-backdrop.mat-drawer-shown,.mat-sidenav-backdrop.mat-drawer-shown,.cdk-overlay-backdrop.cdk-overlay-backdrop-showing');for(var i=b.length-1;i>=0;i--){if(v(b[i])){b[i].click();return true;}}if(window.matchMedia('(max-width: 840px)').matches){var d=document.querySelector('.mat-drawer-opened');if(d&&v(d)){var x=d.querySelector('button[aria-label*=\"lose\" i],button[aria-label*=\"ollapse\" i]')||document.querySelector('[data-test-id=\"side-nav-menu-button\"],button[aria-label=\"Main menu\"]');if(x){x.click();return true;}}}return false;})()", value -> {
+        chatWebView.evaluateJavascript("(function(){function v(e){var r=e.getBoundingClientRect(),c=getComputedStyle(e);return r.width>0&&r.height>0&&c.visibility!=='hidden'&&c.display!=='none';}var b=document.querySelectorAll('.mat-drawer-backdrop.mat-drawer-shown,.mat-sidenav-backdrop.mat-drawer-shown,.cdk-overlay-backdrop.cdk-overlay-backdrop-showing');for(var i=b.length-1;i>=0;i--){if(v(b[i])){b[i].click();return true;}}if(window.matchMedia('(max-width: 840px)').matches){var d=document.querySelector('.mat-drawer-opened');if(d&&v(d)){var x=d.querySelector('button[aria-label*=\"lose\" i],button[aria-label*=\"ollapse\" i],button[aria-label*=\"关闭\"],button[aria-label*=\"收起\"],button[aria-label*=\"關閉\"],button[aria-label*=\"收合\"]')||document.querySelector('[data-test-id=\"side-nav-menu-button\"],button[aria-label=\"Main menu\"],button[aria-label*=\"主菜单\"],button[aria-label*=\"主選單\"]');if(x){x.click();return true;}}}return false;})()", value -> {
             if ("true".equals(value)) return;
             if (chatWebView != null && chatWebView.canGoBack() && !"about:blank".equals(chatWebView.getUrl())) {
                 chatWebView.goBack();
@@ -1545,19 +1625,9 @@ public class MainActivity extends Activity {
                 downloadBlob(url, null, null);
                 return;
             }
-            Uri source = Uri.parse(url);
-            DownloadManager.Request request = new DownloadManager.Request(source);
-            request.addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url));
-            request.addRequestHeader("Accept", "text/html, application/xhtml+xml, *" + "/" + "*");
-            request.addRequestHeader("Accept-Language", "en-US,en;q=0.7,he;q=0.3");
-            request.addRequestHeader("Referer", url);
-            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             String filename = URLUtil.guessFileName(url, null, "image/jpeg");
-            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename);
-            Toast.makeText(this, getString(R.string.download) + "\n" + filename, Toast.LENGTH_SHORT).show();
-            DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-            assert dm != null;
-            dm.enqueue(request);
+            String ua = chatWebSettings != null ? chatWebSettings.getUserAgentString() : null;
+            enqueueHttpDownload(url, ua, filename);
         }
     }
 

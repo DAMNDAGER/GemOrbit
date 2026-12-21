@@ -192,11 +192,109 @@
     }, 180);
   }
 
+  // ---- Mobile sidebar auto-collapse when re-tapping active chat or non-routing items (e.g. Usage)
+  var RE_KEEP_OPEN = /(?:more|options|menu|rename|delete|pin|unpin|edit|search|expand|collapse|show\s+more|show\s+less|settings|help|theme|更多|选项|菜单|重命名|删除|置顶|取消置顶|编辑|搜索|展开|收起|设置|帮助|主题|選項|選單|刪除|置頂|搜尋|展開|設定|說明|主題)/i;
+
+  function isVisible(el) {
+    if (!el || !el.isConnected) return false;
+    var r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    var cs = getComputedStyle(el);
+    return cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
+  }
+
+  function isMobileDrawerOpen() {
+    if (!window.matchMedia('(max-width: 840px)').matches) return false;
+    var bd = document.querySelectorAll('.mat-drawer-backdrop.mat-drawer-shown,.mat-sidenav-backdrop.mat-drawer-shown');
+    for (var i = 0; i < bd.length; i++) {
+      if (isVisible(bd[i])) return true;
+    }
+    var d = document.querySelector('.mat-drawer-opened');
+    return !!(d && isVisible(d));
+  }
+
+  function hasOpenPopoverMenu() {
+    var menus = document.querySelectorAll('.cdk-overlay-pane [role="menu"],.cdk-overlay-pane .mat-mdc-menu-panel');
+    for (var i = 0; i < menus.length; i++) {
+      if (isVisible(menus[i])) return true;
+    }
+    return false;
+  }
+
+  function closeMobileDrawer() {
+    if (!isMobileDrawerOpen() || hasOpenPopoverMenu()) return;
+    var bd = document.querySelectorAll('.mat-drawer-backdrop.mat-drawer-shown,.mat-sidenav-backdrop.mat-drawer-shown');
+    for (var i = bd.length - 1; i >= 0; i--) {
+      if (isVisible(bd[i])) {
+        bd[i].click();
+        return;
+      }
+    }
+    var d = document.querySelector('.mat-drawer-opened');
+    if (d && isVisible(d)) {
+      var btn = d.querySelector('button[aria-label*="close" i],button[aria-label*="collapse" i],button[aria-label*="关闭"],button[aria-label*="收起"],button[aria-label*="關閉"],button[aria-label*="收合"]')
+        || document.querySelector('[data-test-id="side-nav-menu-button"],button[aria-label="Main menu"],button[aria-label*="主菜单"],button[aria-label*="主選單"]');
+      if (btn && isVisible(btn)) btn.click();
+    }
+  }
+
+  var closeTimer = 0;
+  function scheduleDrawerClose() {
+    clearTimeout(closeTimer);
+    closeTimer = setTimeout(function () {
+      closeTimer = 0;
+      closeMobileDrawer();
+    }, 180);
+  }
+
+  function shouldKeepDrawerOpen(target, item) {
+    if (target.closest('input,textarea,[contenteditable="true"],[role="searchbox"]')) return true;
+    if (item.matches('[data-test-id="side-nav-menu-button"],button[aria-label="Main menu"],button[aria-label*="主菜单"],button[aria-label*="主選單"]')) return true;
+    if (item.hasAttribute('aria-expanded') || item.hasAttribute('aria-haspopup')) return true;
+    var role = item.getAttribute('role') || '';
+    if (role === 'menuitemcheckbox' || role === 'menuitemradio' || role === 'switch') return true;
+    var label = norm(item.getAttribute('aria-label'));
+    var text = norm(item.textContent);
+    // Do not auto-close on small action buttons (e.g. 3-dot more menu, rename, delete, pin, expand/collapse)
+    if (label && RE_KEEP_OPEN.test(label) && !item.closest('[data-test-id="conversation"],a[href*="/app/"]')) return true;
+    if (!text && label && RE_KEEP_OPEN.test(label)) return true;
+    // Small icon-only action button inside a conversation row (like the 3-dot overflow button)
+    if (item.tagName === 'BUTTON' && !text && item.closest('[data-test-id="conversation"],.conversation')) return true;
+    return false;
+  }
+
+  function onDocumentClick(e) {
+    if (!e || !e.isTrusted) return;
+    if (!isMobileDrawerOpen()) return;
+    var target = e.target;
+    if (!target || !target.closest) return;
+
+    var drawer = target.closest('bard-sidenav,mat-sidenav,mat-drawer,.mat-drawer-opened,[data-test-id="side-nav"]');
+    var menuPane = !drawer ? target.closest('.cdk-overlay-pane [role="menu"],.cdk-overlay-pane .mat-mdc-menu-panel') : null;
+    if (!drawer && !menuPane) return;
+
+    var item = target.closest('a,button,[role="button"],[role="menuitem"],[role="link"],[role="listitem"],[data-test-id="conversation"]');
+    if (!item) return;
+    if (drawer && !drawer.contains(item)) return;
+    if (menuPane && !menuPane.contains(item)) return;
+    if (shouldKeepDrawerOpen(target, item)) return;
+
+    // For items inside an overlay menu popped from the sidebar (e.g. Usage / Activity / Extensions),
+    // skip destructive/chat-management actions that open rename/delete dialogs on the sidebar itself
+    if (menuPane) {
+      var mText = norm(item.textContent) + ' ' + norm(item.getAttribute('aria-label'));
+      if (/(?:rename|delete|pin|unpin|重命名|删除|置顶|取消置顶|刪除|置頂)/i.test(mText)) return;
+    }
+
+    scheduleDrawerClose();
+  }
+
   function start() {
     scan();
     setTimeout(scan, 600);
     setTimeout(scan, 1500);
     setTimeout(scan, 3000);
+    document.addEventListener('click', onDocumentClick, false);
     if (document.documentElement) {
       new MutationObserver(schedule).observe(document.documentElement, {
         childList: true,
