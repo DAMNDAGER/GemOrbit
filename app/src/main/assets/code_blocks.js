@@ -307,9 +307,10 @@ code-block .hljs-deletion{color:#b91c1c!important;background:#fee2e2!important}
     if (hidden > 0 && span.textContent !== label) span.textContent = label;
   };
 
-  let queued = false;
+  let timer = 0;
+  let hasBlocks = false;
   const run = () => {
-    queued = false;
+    timer = 0;
     if (fs && !fs.isConnected) {
       fs = null;
       pushed = false;
@@ -318,20 +319,40 @@ code-block .hljs-deletion{color:#b91c1c!important;background:#fee2e2!important}
         ph = null;
       }
     }
-    document.querySelectorAll('code-block').forEach(apply);
+    const blocks = document.querySelectorAll('code-block');
+    hasBlocks = blocks.length > 0;
+    if (hasBlocks) blocks.forEach(apply);
   };
-  const schedule = () => {
-    if (queued) return;
-    queued = true;
-    requestAnimationFrame(run);
+  const schedule = (delay) => {
+    if (timer) return;
+    timer = setTimeout(run, delay);
+  };
+  const onMutations = (mutations) => {
+    if (hasBlocks) {
+      schedule(120);
+      return;
+    }
+    for (let i = 0; i < mutations.length; i++) {
+      const m = mutations[i];
+      if (m.type !== 'childList' || !m.addedNodes.length) continue;
+      for (let j = 0; j < m.addedNodes.length; j++) {
+        const node = m.addedNodes[j];
+        if (node.nodeType !== 1) continue;
+        if (node.tagName === 'CODE-BLOCK' || (node.querySelector && node.querySelector('code-block'))) {
+          hasBlocks = true;
+          schedule(60);
+          return;
+        }
+      }
+    }
   };
 
   whenRoot(() => {
-    new MutationObserver(schedule).observe(document.documentElement, {
+    new MutationObserver(onMutations).observe(document.documentElement, {
       childList: true,
       subtree: true,
       characterData: true
     });
-    schedule();
+    schedule(300);
   });
 })();

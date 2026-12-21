@@ -18,4 +18,15 @@
     <string name="reset_chat_confirm">這將清除 Cookie、快取和網站資料，並使您登出。是否繼續？</string>
     <string name="reset_chat_done">對話已重設</string>
     <string name="mic_permission_denied">麥克風權限遭拒</string>
+    <string name="loading_connecting">正在連線至 Gemini…</string>
+    <string name="vpn_title">未偵測到 VPN 代理連線</string>
+    <string name="vpn_message">請先在 FlClash 等代理工具中開啟 VPN，返回本應用程式後將自動開始載入。</string>
+    <string name="vpn_retry">重新偵測</string>
+    <string name="vpn_continue_anyway">仍然直接載入</string>
+    <string name="vpn_still_off">仍未偵測到 VPN 連線</string>
+    <string name="net_error_title">頁面載入失敗</string>
+    <string name="net_error_message">請檢查網路或代理節點狀態後重試。</string>
+    <string name="net_error_retry">重試</string>
+    <string name="shortcut_reload">重新載入</string>
+    <string name="shortcut_reload_long">重新載入 Gemini</string>
 </resources>
