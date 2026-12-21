@@ -1,1 +1,1 @@
-WebView wrapper for Google Gemini
+Clean, fast, privacy-first Android WebView wrapper for Google Gemini with quote-to-ask & VPN-aware instant resume

@@ -1,1 +1,1 @@
-Google Gemini 的 WebView 包装器
+极简秒开的 Google Gemini 轻量客户端，去下载推广、支持划词引用提问与 VPN 感知保活
