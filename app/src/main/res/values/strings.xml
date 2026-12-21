@@ -29,4 +29,5 @@
     <string name="net_error_retry">Retry</string>
     <string name="shortcut_reload">Reload</string>
     <string name="shortcut_reload_long">Reload Gemini</string>
+    <string name="ask_gemini">Ask Gemini</string>
 </resources>

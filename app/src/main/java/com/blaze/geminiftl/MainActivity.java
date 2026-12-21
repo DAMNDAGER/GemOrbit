@@ -41,8 +41,11 @@ import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Log;
 import android.util.TypedValue;
+import android.view.ActionMode;
 import android.view.ContextMenu;
 import android.view.KeyEvent;
+import android.view.Menu;
+import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -89,6 +92,7 @@ public class MainActivity extends Activity {
     private static final String GEMINI_ROOT_URL = "https://gemini.google.com/";
     private static final String GEMINI_APP_URL = "https://gemini.google.com/app";
     private static final String ACTION_RELOAD = "com.blaze.geminiftl.pro.ACTION_RELOAD";
+    private static final int MENU_ID_ASK_GEMINI = 0x474C5001;
     private static final String THEME_JS_OBJECT = "geminiLiteTheme";
     private static final String DOWNLOAD_JS_OBJECT = "geminiAssistDownload";
     // Minimal floating entry only injected in optional -Pdiagnostics=true builds
@@ -131,6 +135,7 @@ public class MainActivity extends Activity {
     private String lastRequestedUrl = null;
     private String failedUrl = null;
     private String pendingRecoveryUrl = null;
+    private String pendingQuoteText = null;
 
     // VPN transport monitoring (zero privacy data; checks only Android standard TRANSPORT_VPN)
     private volatile boolean vpnConnected = false;
@@ -198,6 +203,8 @@ public class MainActivity extends Activity {
         registerVpnMonitor();
 
         focusPromptPending = isAssistIntent(getIntent());
+        String incomingQuote = extractIncomingText(getIntent());
+        if (incomingQuote != null) pendingQuoteText = incomingQuote;
         if (isVpnNow()) {
             startInitialLoad();
         } else {
@@ -319,7 +326,12 @@ public class MainActivity extends Activity {
                     hideStatusOverlay();
                 }
                 scheduleBarSample();
-                if (focusPromptPending && !mainFrameError) {
+                if (pendingQuoteText != null && !mainFrameError && isGeminiUrl(url)) {
+                    String quote = pendingQuoteText;
+                    pendingQuoteText = null;
+                    focusPromptPending = false;
+                    injectQuotedText(quote);
+                } else if (focusPromptPending && !mainFrameError) {
                     focusPromptPending = false;
                     focusPrompt();
                 }
@@ -792,10 +804,123 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        String incomingQuote = extractIncomingText(intent);
+        if (incomingQuote != null) {
+            if (hasLoadedOnce && !waitingForVpn && chatWebView != null && isGeminiUrl(chatWebView.getUrl())) {
+                injectQuotedText(incomingQuote);
+            } else {
+                pendingQuoteText = incomingQuote;
+            }
+            return;
+        }
         if (isAssistIntent(intent) && chatWebView != null) {
             if (hasLoadedOnce && !waitingForVpn) focusPrompt();
             else focusPromptPending = true;
         }
+    }
+
+    private static String extractIncomingText(Intent intent) {
+        if (intent == null) return null;
+        String action = intent.getAction();
+        CharSequence raw = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Intent.ACTION_PROCESS_TEXT.equals(action)) {
+            raw = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT);
+        } else if (Intent.ACTION_SEND.equals(action) && "text/plain".equals(intent.getType())) {
+            raw = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        }
+        if (raw == null) return null;
+        String text = raw.toString().trim();
+        return text.isEmpty() ? null : text;
+    }
+
+    @Override
+    public void onActionModeStarted(ActionMode mode) {
+        super.onActionModeStarted(mode);
+        if (mode == null || mode.getMenu() == null || chatWebView == null) return;
+        String currentUrl = chatWebView.getUrl();
+        if (!isGeminiUrl(currentUrl)) return;
+        Menu menu = mode.getMenu();
+        String askLabel = getString(R.string.ask_gemini);
+        // Remove duplicate auto-added ACTION_PROCESS_TEXT entry for our own app so it appears once at the front
+        for (int i = menu.size() - 1; i >= 0; i--) {
+            MenuItem existing = menu.getItem(i);
+            if (existing != null && existing.getTitle() != null && askLabel.contentEquals(existing.getTitle())) {
+                menu.removeItem(existing.getItemId());
+            }
+        }
+        MenuItem item = menu.add(Menu.NONE, MENU_ID_ASK_GEMINI, Menu.FIRST, askLabel);
+        item.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+        item.setOnMenuItemClickListener(clicked -> {
+            quoteCurrentWebSelection(mode);
+            return true;
+        });
+    }
+
+    private void quoteCurrentWebSelection(final ActionMode mode) {
+        if (chatWebView == null) {
+            mode.finish();
+            return;
+        }
+        // Capture selection BEFORE finishing ActionMode (finishing clears WebView selection)
+        String js = "(function(){var s=window.getSelection();var t=s?s.toString().trim():'';"
+                + "var inEd=false;try{var n=s&&s.anchorNode;var el=n&&(n.nodeType===1?n:n.parentElement);"
+                + "inEd=!!(el&&el.closest&&el.closest('rich-textarea,.ql-editor,textarea'));}catch(e){}"
+                + "return JSON.stringify({t:t,e:inEd});})()";
+        chatWebView.evaluateJavascript(js, raw -> {
+            mode.finish();
+            if (raw == null || "null".equals(raw)) return;
+            try {
+                Object parsed = new org.json.JSONTokener(raw).nextValue();
+                JSONObject o = new JSONObject(String.valueOf(parsed));
+                String text = o.optString("t", "").trim();
+                boolean inEditor = o.optBoolean("e", false);
+                if (!text.isEmpty() && !inEditor) {
+                    // Wait briefly for ActionMode teardown so focus and keyboard stay in Gemini's prompt box
+                    barHandler.postDelayed(() -> injectQuotedText(text), 60);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "[quoteCurrentWebSelection]", e);
+            }
+        });
+    }
+
+    private static String formatAsQuote(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return "";
+        String[] lines = trimmed.split("\\r?\\n");
+        StringBuilder sb = new StringBuilder();
+        for (String line : lines) {
+            sb.append("> ").append(line).append('\n');
+        }
+        sb.append('\n');
+        return sb.toString();
+    }
+
+    private void injectQuotedText(String rawText) {
+        if (chatWebView == null) return;
+        String quoted = formatAsQuote(rawText);
+        if (quoted.isEmpty()) return;
+        chatWebView.requestFocus();
+        String js = "(function(q){var n=0;function run(){"
+                + "var ed=document.querySelector('rich-textarea .ql-editor,.ql-editor[contenteditable=\"true\"],textarea');"
+                + "if(!ed){if(++n<60)setTimeout(run,250);return;}"
+                + "try{var s=window.getSelection();if(s&&s.rangeCount)s.removeAllRanges();}catch(e){}"
+                + "ed.click();ed.focus();"
+                + "if(ed.tagName==='TEXTAREA'){"
+                + "var cur=ed.value||'';var pre=cur&&!/\\n$/.test(cur)?'\\n':'';"
+                + "ed.value=cur+pre+q;ed.selectionStart=ed.selectionEnd=ed.value.length;"
+                + "ed.dispatchEvent(new Event('input',{bubbles:true}));return;}"
+                + "try{var r=document.createRange();r.selectNodeContents(ed);r.collapse(false);"
+                + "var sel=window.getSelection();sel.removeAllRanges();sel.addRange(r);}catch(e){}"
+                + "var cur=(ed.textContent||'').trim();var text=(cur?'\\n':'')+q;var ok=false;"
+                + "try{ok=document.execCommand('insertText',false,text);}catch(e){}"
+                + "if(!ok){text.split('\\n').forEach(function(l){var p=document.createElement('p');"
+                + "if(l)p.textContent=l;else p.appendChild(document.createElement('br'));ed.appendChild(p);});"
+                + "ed.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:text}));}"
+                + "try{ed.scrollTop=ed.scrollHeight;}catch(e){}"
+                + "}run();})(" + JSONObject.quote(quoted) + ");";
+        chatWebView.evaluateJavascript(js, null);
     }
 
     private static boolean isAssistIntent(Intent intent) {
