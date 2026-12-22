@@ -10,8 +10,8 @@ android {
         applicationId "com.blaze.geminiftl.pro"
         minSdk 21
         targetSdk 35
-        versionCode 10005  //major * 10000 + minor * 100 + patch, kept in sync with versionName by the Build APK workflow
-        versionName "1.0.5"
+        versionCode 10006  //major * 10000 + minor * 100 + patch, kept in sync with versionName by the Build APK workflow
+        versionName "1.0.6"
         //The diagnostics button is only built in when the workflow runs with its Diagnostics box ticked (-Pdiagnostics=true)
         buildConfigField "boolean", "DIAGNOSTICS", (project.findProperty("diagnostics") == "true").toString()
     }

@@ -146,9 +146,15 @@ public class MainActivity extends Activity {
     // System bar color sync (throttled for 120Hz displays to avoid GPU readback jank)
     private final android.os.Handler barHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable barSampler = this::sampleBars;
+    private final Runnable barStartDebounce = this::scheduleBarSample;
     private final Runnable splashTimeout = this::dismissSplash;
     private final Runnable progressTimeout = () -> {
         if (loadingProgress != null) loadingProgress.setVisibility(View.GONE);
+    };
+    private final Runnable vpnLostBgExit = () -> {
+        if (!isForeground && !isVpnNow() && !bypassVpnCheck) {
+            finish();
+        }
     };
     private android.graphics.Bitmap barPixel;
     private boolean barSampling = false;
@@ -464,6 +470,7 @@ public class MainActivity extends Activity {
         chatWebSettings = wv.getSettings();
         chatWebSettings.setUserAgentString(modUserAgent(chatWebSettings));
         chatWebSettings.setJavaScriptEnabled(true);
+        chatWebSettings.setJavaScriptCanOpenWindowsAutomatically(true);
         chatWebSettings.setCacheMode(WebSettings.LOAD_DEFAULT);
         chatWebSettings.setDomStorageEnabled(true);
         chatWebSettings.setAllowContentAccess(false);
@@ -498,7 +505,6 @@ public class MainActivity extends Activity {
         if (!isForeground) {
             pendingRecoveryUrl = resumeUrl;
             chatWebView.onPause();
-            chatWebView.pauseTimers();
             return;
         }
         if (isVpnNow() || bypassVpnCheck) {
@@ -599,6 +605,7 @@ public class MainActivity extends Activity {
                 public void onAvailable(Network network) {
                     vpnConnected = true;
                     bypassVpnCheck = false;
+                    barHandler.removeCallbacks(vpnLostBgExit);
                     runOnUiThread(() -> {
                         if (isForeground && waitingForVpn) {
                             startInitialLoad();
@@ -609,6 +616,10 @@ public class MainActivity extends Activity {
                 @Override
                 public void onLost(Network network) {
                     vpnConnected = isVpnActive(network);
+                    if (!vpnConnected && !isForeground && !bypassVpnCheck) {
+                        barHandler.removeCallbacks(vpnLostBgExit);
+                        barHandler.postDelayed(vpnLostBgExit, 15000);
+                    }
                 }
             };
             cm.registerNetworkCallback(req, vpnCallback);
@@ -783,8 +794,8 @@ public class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         isForeground = true;
+        barHandler.removeCallbacks(vpnLostBgExit);
         if (chatWebView != null) {
-            chatWebView.resumeTimers();
             chatWebView.onResume();
             if (loadingProgress != null && loadingProgress.getVisibility() == View.VISIBLE
                     && (chatWebView.getProgress() >= 96 || mainFrameError)) {
@@ -826,23 +837,30 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         isForeground = false;
+        barHandler.removeCallbacks(barStartDebounce);
         barHandler.removeCallbacks(barSampler);
         barLoop = false;
         barSampling = false;
         if (chatCookieManager != null) chatCookieManager.flush();
         if (chatWebView != null) {
-            // Freeze all WebView JS timers & animations so zero background polling runs while off-screen
+            // Pause rendering/animations safely in background without calling process-global pauseTimers()
+            // (pauseTimers() can stall Angular Zone.js and streaming requests when returning from pickers or app switches)
             chatWebView.onPause();
-            chatWebView.pauseTimers();
+        }
+        if (!isVpnNow() && !bypassVpnCheck) {
+            barHandler.removeCallbacks(vpnLostBgExit);
+            barHandler.postDelayed(vpnLostBgExit, 15000);
         }
         super.onStop();
     }
 
     @Override
     protected void onDestroy() {
+        barHandler.removeCallbacks(barStartDebounce);
         barHandler.removeCallbacks(barSampler);
         barHandler.removeCallbacks(splashTimeout);
         barHandler.removeCallbacks(progressTimeout);
+        barHandler.removeCallbacks(vpnLostBgExit);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
             try {
                 getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
@@ -875,7 +893,8 @@ public class MainActivity extends Activity {
                 hideStatusOverlay();
                 String cur = chatWebView != null ? chatWebView.getUrl() : null;
                 if (cur != null && cur.startsWith("http")) {
-                    chatWebView.reload();
+                    chatWebView.stopLoading();
+                    chatWebView.loadUrl(cur);
                 } else {
                     startInitialLoad();
                 }
@@ -939,24 +958,53 @@ public class MainActivity extends Activity {
             mode.finish();
             return;
         }
-        // Capture selection BEFORE finishing ActionMode (finishing clears WebView selection)
-        String js = "(function(){var s=window.getSelection();var t=s?s.toString().trim():'';"
-                + "var inEd=false;try{var n=s&&s.anchorNode;var el=n&&(n.nodeType===1?n:n.parentElement);"
-                + "inEd=!!(el&&el.closest&&el.closest('rich-textarea,.ql-editor,textarea'));}catch(e){}"
-                + "return JSON.stringify({t:t,e:inEd});})()";
+        // First try to trigger Gemini's OWN native grey quote card while selection is still active
+        String js = "(function(){if(window.__glpTryNativeQuote)return JSON.stringify(window.__glpTryNativeQuote());"
+                + "var s=window.getSelection();var t=s?s.toString().trim():'';return JSON.stringify({text:t,inEd:false,clickedNative:false,waitForNative:false});})()";
         chatWebView.evaluateJavascript(js, raw -> {
-            mode.finish();
-            if (raw == null || "null".equals(raw)) return;
+            if (raw == null || "null".equals(raw)) {
+                mode.finish();
+                return;
+            }
             try {
                 Object parsed = new org.json.JSONTokener(raw).nextValue();
                 JSONObject o = new JSONObject(String.valueOf(parsed));
-                String text = o.optString("t", "").trim();
-                boolean inEditor = o.optBoolean("e", false);
-                if (!text.isEmpty() && !inEditor) {
-                    // Wait briefly for ActionMode teardown so focus and keyboard stay in Gemini's prompt box
-                    barHandler.postDelayed(() -> injectQuotedText(text), 60);
+                String text = o.optString("text", "").trim();
+                boolean inEditor = o.optBoolean("inEd", false);
+                boolean clickedNative = o.optBoolean("clickedNative", false);
+                boolean waitForNative = o.optBoolean("waitForNative", false);
+
+                if (inEditor || text.isEmpty()) {
+                    mode.finish();
+                    return;
                 }
+                if (clickedNative) {
+                    mode.finish();
+                    barHandler.postDelayed(this::focusPrompt, 80);
+                    return;
+                }
+                if (waitForNative && chatWebView != null) {
+                    // Wait one Angular cycle for Gemini's native quote tooltip to spawn before finishing ActionMode
+                    barHandler.postDelayed(() -> {
+                        if (chatWebView == null) {
+                            mode.finish();
+                            return;
+                        }
+                        chatWebView.evaluateJavascript("(function(){return !!(window.__glpClickNativeAskIfPresent&&window.__glpClickNativeAskIfPresent());})()", ok -> {
+                            mode.finish();
+                            if ("true".equals(ok)) {
+                                barHandler.postDelayed(this::focusPrompt, 80);
+                            } else {
+                                barHandler.postDelayed(() -> injectQuotedText(text), 60);
+                            }
+                        });
+                    }, 100);
+                    return;
+                }
+                mode.finish();
+                barHandler.postDelayed(() -> injectQuotedText(text), 60);
             } catch (Exception e) {
+                mode.finish();
                 Log.w(TAG, "[quoteCurrentWebSelection]", e);
             }
         });
@@ -1250,7 +1298,10 @@ public class MainActivity extends Activity {
     @Override
     public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
         int action = ev.getActionMasked();
-        if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) scheduleBarSample();
+        if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) {
+            barHandler.removeCallbacks(barStartDebounce);
+            barHandler.postDelayed(barStartDebounce, 280);
+        }
         return super.dispatchTouchEvent(ev);
     }
 
@@ -1276,7 +1327,7 @@ public class MainActivity extends Activity {
             finish();
             return;
         }
-        chatWebView.evaluateJavascript("(function(){function v(e){var r=e.getBoundingClientRect(),c=getComputedStyle(e);return r.width>0&&r.height>0&&c.visibility!=='hidden'&&c.display!=='none';}var b=document.querySelectorAll('.mat-drawer-backdrop.mat-drawer-shown,.mat-sidenav-backdrop.mat-drawer-shown,.cdk-overlay-backdrop.cdk-overlay-backdrop-showing');for(var i=b.length-1;i>=0;i--){if(v(b[i])){b[i].click();return true;}}if(window.matchMedia('(max-width: 840px)').matches){var d=document.querySelector('.mat-drawer-opened');if(d&&v(d)){var x=d.querySelector('button[aria-label*=\"lose\" i],button[aria-label*=\"ollapse\" i],button[aria-label*=\"关闭\"],button[aria-label*=\"收起\"],button[aria-label*=\"關閉\"],button[aria-label*=\"收合\"]')||document.querySelector('[data-test-id=\"side-nav-menu-button\"],button[aria-label=\"Main menu\"],button[aria-label*=\"主菜单\"],button[aria-label*=\"主選單\"]');if(x){x.click();return true;}}}return false;})()", value -> {
+        chatWebView.evaluateJavascript("(function(){if(window.__glpCloseTopLayer&&window.__glpCloseTopLayer())return true;function v(e){var r=e.getBoundingClientRect(),c=getComputedStyle(e);return r.width>0&&r.height>0&&c.visibility!=='hidden'&&c.display!=='none';}var b=document.querySelectorAll('.mat-drawer-backdrop.mat-drawer-shown,.mat-sidenav-backdrop.mat-drawer-shown,.cdk-overlay-backdrop.cdk-overlay-backdrop-showing');for(var i=b.length-1;i>=0;i--){if(v(b[i])){b[i].click();return true;}}if(window.matchMedia('(max-width: 840px)').matches){var d=document.querySelector('.mat-drawer-opened');if(d&&v(d)){var x=d.querySelector('button[aria-label*=\"lose\" i],button[aria-label*=\"ollapse\" i],button[aria-label*=\"关闭\"],button[aria-label*=\"收起\"],button[aria-label*=\"關閉\"],button[aria-label*=\"收合\"]')||document.querySelector('[data-test-id=\"side-nav-menu-button\"],button[aria-label=\"Main menu\"],button[aria-label*=\"主菜单\"],button[aria-label*=\"主選單\"]');if(x){x.click();return true;}}}return false;})()", value -> {
             if ("true".equals(value)) return;
             if (chatWebView != null && chatWebView.canGoBack() && !"about:blank".equals(chatWebView.getUrl())) {
                 chatWebView.goBack();

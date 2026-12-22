@@ -45,17 +45,11 @@
 
   injectCss();
 
-  // Exact match for standalone "Download app / Open in app" buttons
+  // ---- Lightweight promo cleaner (WeakSet-cached: each element checked once, zero scroll reflow jank)
   var RE_APP_BTN = /^(?:(?:download|get|install|try)\s+(?:the\s+)?(?:gemini\s+)?app|open\s+in\s+(?:the\s+)?(?:gemini\s+)?app|(?:下载|获取|安装|试用)\s*(?:gemini\s*)?(?:应用|app|客户端)|在\s*(?:gemini\s*)?(?:应用|app)中打开|(?:下載|取得|安裝|試用)\s*(?:gemini\s*)?(?:應用程式|app)|在\s*(?:gemini\s*)?(?:應用程式|app)中開啟)$/i;
-
-  // Generic CTA buttons that appear inside a top blue "Open/Download Gemini app" promo bar
   var RE_GENERIC_CTA = /^(?:open|get|install|download|try|打开|下载|安装|获取|立即下载|去打开|開啟|下載|安裝|取得)$/i;
-
-  // Promo banner copy patterns (compact bar recommending the Gemini mobile app)
   var RE_PROMO_COPY = /(?:(?:get|download|install|try|open|use)\s+(?:the\s+)?gemini\s+app|open\s+in\s+(?:the\s+)?app|better\s+in\s+the\s+app|(?:下载|获取|安装|使用|打开|体验).{0,14}(?:gemini.{0,6})?(?:应用|app|客户端)|(?:下載|取得|安裝|使用|開啟).{0,14}(?:gemini.{0,6})?(?:應用程式|app))/i;
-
   var RE_APP_HREF = /(?:play\.google\.com\/store\/apps\/details\?id=com\.google\.android\.apps\.bard|gemini\.google\.com\/app\/download|g\.co\/gemini\/app|goo\.gle\/gemini)/i;
-
   var RE_BANNER_HINT = /(?:banner|upsell|promo|app[-_]?download|download[-_]?app|open[-_]?in[-_]?app|get[-_]?app)/i;
 
   var PROTECTED_SELECTOR = [
@@ -72,9 +66,18 @@
   ].join(',');
 
   var NEVER_HIDE_TAGS = /^(html|body|main|nav|aside|header|form|chat-window|bard-sidenav|bard-sidenav-container|mat-sidenav|mat-sidenav-container|mat-drawer|mat-drawer-container)$/i;
+  var seenNodes = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
 
   function norm(s) {
     return (s || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function isVisible(el) {
+    if (!el || !el.isConnected) return false;
+    var r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    var cs = getComputedStyle(el);
+    return cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
   }
 
   function isInsideProtectedContent(el) {
@@ -124,7 +127,6 @@
     el.setAttribute(HIDDEN_ATTR, '1');
   }
 
-  // Walk up at most 4 levels from a matched CTA button to see if it belongs to a compact promo bar
   function tryHideEnclosingBanner(btn, requirePromoCopy) {
     var vw = window.innerWidth || 360;
     var vh = window.innerHeight || 640;
@@ -135,8 +137,7 @@
       var r = p.getBoundingClientRect();
       if (r.height < 28 || r.height > 130) continue;
       if (r.width < vw * 0.6) continue;
-      var nearEdge = r.top <= 140 || r.bottom >= vh - 140;
-      if (!nearEdge) continue;
+      if (!(r.top <= 140 || r.bottom >= vh - 140)) continue;
       var text = norm(p.textContent);
       if (text.length > 160) continue;
       var copyOk = RE_PROMO_COPY.test(text);
@@ -149,14 +150,29 @@
     return false;
   }
 
+  var scrolling = false;
+  var scrollEndTimer = 0;
+  function onScrollActivity() {
+    scrolling = true;
+    clearTimeout(scrollEndTimer);
+    scrollEndTimer = setTimeout(function () { scrolling = false; }, 350);
+  }
+
   function scan() {
-    if (!document.body || document.hidden) return;
+    if (!document.body || document.hidden || scrolling) return;
     var nodes = document.querySelectorAll('a,button,[role="button"]');
     var vh = window.innerHeight || 640;
     for (var i = 0; i < nodes.length; i++) {
       var el = nodes[i];
-      if (el.getAttribute(HIDDEN_ATTR) === '1') continue;
-      if (isInsideProtectedContent(el)) continue;
+      if (seenNodes && seenNodes.has(el)) continue;
+      if (el.getAttribute(HIDDEN_ATTR) === '1') {
+        if (seenNodes) seenNodes.add(el);
+        continue;
+      }
+      if (isInsideProtectedContent(el)) {
+        if (seenNodes) seenNodes.add(el);
+        continue;
+      }
       var href = el.tagName === 'A' ? (el.getAttribute('href') || '') : '';
       var text = norm(el.textContent);
       var label = norm(el.getAttribute('aria-label'));
@@ -170,133 +186,357 @@
         if (!tryHideEnclosingBanner(el, false)) {
           hideNode(el);
         }
+        if (seenNodes) seenNodes.add(el);
         continue;
       }
 
-      // Generic short button ("打开" / "下载" / "Open" / "Get") near top/bottom edge inside a promo bar
       if (text.length > 0 && text.length <= 16 && RE_GENERIC_CTA.test(text)) {
         var r = el.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0 && (r.top <= 140 || r.bottom >= vh - 140)) {
-          tryHideEnclosingBanner(el, true);
+        if (r.width > 0 && r.height > 0) {
+          if (r.top <= 140 || r.bottom >= vh - 140) {
+            tryHideEnclosingBanner(el, true);
+          }
+          if (seenNodes) seenNodes.add(el);
         }
+        continue;
+      }
+
+      if (text.length > 0 || label.length > 0 || href.length > 0) {
+        if (seenNodes) seenNodes.add(el);
       }
     }
   }
 
-  var timer = 0;
-  function schedule() {
-    if (timer) return;
-    timer = setTimeout(function () {
-      timer = 0;
+  var scanTimer = 0;
+  function scheduleScan() {
+    if (scanTimer || scrolling) return;
+    scanTimer = setTimeout(function () {
+      scanTimer = 0;
       scan();
-    }, 180);
+    }, 650);
   }
 
-  // ---- Mobile sidebar auto-collapse when re-tapping active chat or non-routing items (e.g. Usage)
-  var RE_KEEP_OPEN = /(?:more|options|menu|rename|delete|pin|unpin|edit|search|expand|collapse|show\s+more|show\s+less|settings|help|theme|更多|选项|菜单|重命名|删除|置顶|取消置顶|编辑|搜索|展开|收起|设置|帮助|主题|選項|選單|刪除|置頂|搜尋|展開|設定|說明|主題)/i;
+  // ---- Class-independent Mobile Sidebar & Settings Popup Auto-Collapse (supports classic & new Agent UI)
 
-  function isVisible(el) {
-    if (!el || !el.isConnected) return false;
+  function isNarrowScreen() {
+    return window.matchMedia('(max-width: 840px)').matches;
+  }
+
+  function isLeftOverlayPanel(el, vw, vh) {
+    if (!el || el === document.body || el === document.documentElement) return false;
     var r = el.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return false;
+    if (r.left > 20 || r.top > 24) return false;
+    if (r.width < vw * 0.45 || r.width > vw * 0.96) return false;
+    if (r.height < vh * 0.72) return false;
     var cs = getComputedStyle(el);
     return cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
   }
 
-  function isMobileDrawerOpen() {
-    if (!window.matchMedia('(max-width: 840px)').matches) return false;
-    var bd = document.querySelectorAll('.mat-drawer-backdrop.mat-drawer-shown,.mat-sidenav-backdrop.mat-drawer-shown');
-    for (var i = 0; i < bd.length; i++) {
-      if (isVisible(bd[i])) return true;
+  function findOpenSidebar() {
+    if (!isNarrowScreen()) return null;
+    var vw = window.innerWidth || 360;
+    var vh = window.innerHeight || 640;
+
+    // 1. Known drawer / navigation elements
+    var known = document.querySelectorAll('.mat-drawer-opened,bard-sidenav,mat-sidenav,mat-drawer,nav,aside,[role="navigation"],[data-test-id*="side" i]');
+    for (var i = 0; i < known.length; i++) {
+      if (isLeftOverlayPanel(known[i], vw, vh)) return known[i];
     }
-    var d = document.querySelector('.mat-drawer-opened');
-    return !!(d && isVisible(d));
+
+    // 2. Geometric fallback for the redesigned Agent sidebar (left-docked overlay panel containing avatar/settings or search+close header)
+    var anchors = document.querySelectorAll('a[href*="/SignOutOptions"],button[aria-label*="close" i],button[aria-label*="关闭"],button[aria-label*="收起"],button[aria-label*="關閉"]');
+    for (var j = 0; j < anchors.length; j++) {
+      var cur = anchors[j];
+      if (!isVisible(cur)) continue;
+      for (var d = 0; d < 10 && cur && cur !== document.body; d++, cur = cur.parentElement) {
+        if (isLeftOverlayPanel(cur, vw, vh)) return cur;
+      }
+    }
+    return null;
   }
 
-  function hasOpenPopoverMenu() {
-    var menus = document.querySelectorAll('.cdk-overlay-pane [role="menu"],.cdk-overlay-pane .mat-mdc-menu-panel');
-    for (var i = 0; i < menus.length; i++) {
-      if (isVisible(menus[i])) return true;
+  function findOpenFloatingMenus() {
+    var out = [];
+    var vw = window.innerWidth || 360;
+    var vh = window.innerHeight || 640;
+    var cands = document.querySelectorAll('.cdk-overlay-pane [role="menu"],.cdk-overlay-pane .mat-mdc-menu-panel,.cdk-overlay-pane [role="listbox"],[role="menu"]');
+    for (var i = 0; i < cands.length; i++) {
+      var m = cands[i];
+      if (!isVisible(m)) continue;
+      var r = m.getBoundingClientRect();
+      if (r.width >= 120 && r.height >= 40 && r.width <= vw * 0.96 && r.height <= vh * 0.96) {
+        if (out.indexOf(m) < 0) out.push(m);
+      }
+    }
+    return out;
+  }
+
+  function findSidebarCloseBtn(panel) {
+    if (!panel) return null;
+    var pr = panel.getBoundingClientRect();
+    // 1. Semantic close/collapse button inside sidebar
+    var semantic = panel.querySelectorAll('button[aria-label*="close" i],button[aria-label*="collapse" i],button[aria-label*="关闭"],button[aria-label*="收起"],button[aria-label*="關閉"],button[aria-label*="收合"],[data-test-id*="close" i],[data-test-id="side-nav-menu-button"]');
+    for (var i = 0; i < semantic.length; i++) {
+      if (isVisible(semantic[i])) return semantic[i];
+    }
+    // 2. Top-right icon button inside the Agent sidebar header (the "×" button next to search)
+    var btns = panel.querySelectorAll('button,[role="button"]');
+    var best = null;
+    var bestRight = -1;
+    for (var j = 0; j < btns.length; j++) {
+      var b = btns[j];
+      if (!isVisible(b)) continue;
+      var br = b.getBoundingClientRect();
+      if (br.top < pr.top - 4 || br.bottom > pr.top + 110) continue;
+      if (br.width < 24 || br.width > 64 || br.height < 24 || br.height > 64) continue;
+      if (br.left < pr.left + pr.width * 0.62) continue;
+      var lbl = norm(b.getAttribute('aria-label')) + ' ' + norm(b.textContent);
+      if (/(?:search|搜索|搜尋)/i.test(lbl)) continue;
+      if (br.right > bestRight) {
+        bestRight = br.right;
+        best = b;
+      }
+    }
+    if (best) return best;
+
+    // 3. Global main menu toggle button
+    var globalBtn = document.querySelector('[data-test-id="side-nav-menu-button"],button[aria-label="Main menu"],button[aria-label*="主菜单"],button[aria-label*="主選單"]');
+    return isVisible(globalBtn) ? globalBtn : null;
+  }
+
+  function clickVisibleBackdrop(selector) {
+    var list = document.querySelectorAll(selector);
+    for (var i = list.length - 1; i >= 0; i--) {
+      if (isVisible(list[i])) {
+        list[i].click();
+        return true;
+      }
     }
     return false;
   }
 
-  function closeMobileDrawer() {
-    if (!isMobileDrawerOpen() || hasOpenPopoverMenu()) return;
-    var bd = document.querySelectorAll('.mat-drawer-backdrop.mat-drawer-shown,.mat-sidenav-backdrop.mat-drawer-shown');
-    for (var i = bd.length - 1; i >= 0; i--) {
-      if (isVisible(bd[i])) {
-        bd[i].click();
+  function dismissMenusThenSidebar(closeMenusToo) {
+    if (!isNarrowScreen()) return;
+    if (closeMenusToo) {
+      var menus = findOpenFloatingMenus();
+      if (menus.length > 0) {
+        if (!clickVisibleBackdrop('.cdk-overlay-backdrop.cdk-overlay-backdrop-showing')) {
+          try {
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+          } catch (e) {}
+        }
+        setTimeout(function () {
+          closeSidebarOnce();
+        }, 160);
         return;
       }
     }
-    var d = document.querySelector('.mat-drawer-opened');
-    if (d && isVisible(d)) {
-      var btn = d.querySelector('button[aria-label*="close" i],button[aria-label*="collapse" i],button[aria-label*="关闭"],button[aria-label*="收起"],button[aria-label*="關閉"],button[aria-label*="收合"]')
-        || document.querySelector('[data-test-id="side-nav-menu-button"],button[aria-label="Main menu"],button[aria-label*="主菜单"],button[aria-label*="主選單"]');
-      if (btn && isVisible(btn)) btn.click();
+    if (findOpenFloatingMenus().length > 0) return;
+    closeSidebarOnce();
+  }
+
+  function closeSidebarOnce() {
+    var panel = findOpenSidebar();
+    if (!panel) return;
+    if (clickVisibleBackdrop('.mat-drawer-backdrop.mat-drawer-shown,.mat-sidenav-backdrop.mat-drawer-shown')) return;
+    var closeBtn = findSidebarCloseBtn(panel);
+    if (closeBtn) {
+      closeBtn.click();
+      return;
+    }
+    // Fallback: click the dimmed right strip outside the open sidebar
+    var vw = window.innerWidth || 360;
+    var vh = window.innerHeight || 640;
+    var pr = panel.getBoundingClientRect();
+    if (pr.right < vw - 12) {
+      var outside = document.elementFromPoint(Math.min(vw - 6, Math.round(pr.right + (vw - pr.right) / 2)), Math.round(vh * 0.5));
+      if (outside && !panel.contains(outside)) {
+        outside.click();
+      }
     }
   }
 
+  // Expose helper for MainActivity handleBack() & quote insertion so Java & JS share exact same closing logic
+  window.__glpCloseTopLayer = function () {
+    if (clickVisibleBackdrop('.cdk-overlay-backdrop.cdk-overlay-backdrop-showing')) return true;
+    if (clickVisibleBackdrop('.mat-drawer-backdrop.mat-drawer-shown,.mat-sidenav-backdrop.mat-drawer-shown')) return true;
+    var panel = findOpenSidebar();
+    if (panel) {
+      var btn = findSidebarCloseBtn(panel);
+      if (btn) {
+        btn.click();
+        return true;
+      }
+    }
+    return false;
+  };
+
   var closeTimer = 0;
-  function scheduleDrawerClose() {
+  function scheduleDrawerClose(closeMenusToo, delayMs) {
     clearTimeout(closeTimer);
     closeTimer = setTimeout(function () {
       closeTimer = 0;
-      closeMobileDrawer();
-    }, 180);
+      dismissMenusThenSidebar(closeMenusToo);
+    }, delayMs || 220);
   }
 
-  function shouldKeepDrawerOpen(target, item) {
-    if (target.closest('input,textarea,[contenteditable="true"],[role="searchbox"]')) return true;
-    if (item.matches('[data-test-id="side-nav-menu-button"],button[aria-label="Main menu"],button[aria-label*="主菜单"],button[aria-label*="主選單"]')) return true;
-    if (item.hasAttribute('aria-expanded') || item.hasAttribute('aria-haspopup')) return true;
-    var role = item.getAttribute('role') || '';
-    if (role === 'menuitemcheckbox' || role === 'menuitemradio' || role === 'switch') return true;
-    var label = norm(item.getAttribute('aria-label'));
-    var text = norm(item.textContent);
-    // Do not auto-close on small action buttons (e.g. 3-dot more menu, rename, delete, pin, expand/collapse)
-    if (label && RE_KEEP_OPEN.test(label) && !item.closest('[data-test-id="conversation"],a[href*="/app/"]')) return true;
-    if (!text && label && RE_KEEP_OPEN.test(label)) return true;
-    // Small icon-only action button inside a conversation row (like the 3-dot overflow button)
-    if (item.tagName === 'BUTTON' && !text && item.closest('[data-test-id="conversation"],.conversation')) return true;
+  var RE_KEEP_SIDEBAR = /^(?:more|less|show\s+more|show\s+less|settings|settings\s*&\s*help|search|filter|notebooks?|all|更多|收起|展开|设置|设置与帮助|搜索|筛选|笔记本|全部|新建笔记本|展開|設定|搜尋|篩選|筆記本)$/i;
+  var RE_KEEP_LABEL = /(?:more|options|menu|rename|delete|pin|unpin|edit|search|filter|expand|collapse|settings|close|更多|选项|菜单|重命名|删除|置顶|取消置顶|编辑|搜索|筛选|展开|收起|设置|关闭|選項|選單|刪除|置頂|搜尋|篩選|展開|設定|關閉)/i;
+  var RE_KEEP_MENU_ITEM = /(?:rename|delete|pin|unpin|theme|watermark|open\s+agent\s+on\s+start|重命名|删除|置顶|取消置顶|主题|媒体水印|刪除|置頂|主題|媒體浮水印)/i;
+
+  function isSubmenuOrToggle(el) {
+    if (el.hasAttribute('aria-expanded') || el.hasAttribute('aria-haspopup')) return true;
+    var role = el.getAttribute('role') || '';
+    if (role === 'menuitemcheckbox' || role === 'menuitemradio' || role === 'switch' || role === 'checkbox') return true;
+    if (el.querySelector && el.querySelector('input[type="checkbox"],[role="switch"],[role="checkbox"],mat-slide-toggle')) return true;
+    // Detect right chevron arrow indicating a submenu (e.g. "主题 >", "媒体水印 >")
+    var txt = norm(el.textContent);
+    if (el.querySelector && el.querySelector('[fonticon*="chevron_right"],[data-mat-icon-name*="chevron_right"],[fonticon*="arrow_right"]')) return true;
+    if (/(?:chevron_right|keyboard_arrow_right|navigate_next|expand_more|expand_less)/i.test(txt)) return true;
     return false;
   }
 
   function onDocumentClick(e) {
     if (!e || !e.isTrusted) return;
-    if (!isMobileDrawerOpen()) return;
+    if (!isNarrowScreen()) return;
     var target = e.target;
     if (!target || !target.closest) return;
+    if (target.closest('input,textarea,[contenteditable="true"],[role="searchbox"]')) return;
 
-    var drawer = target.closest('bard-sidenav,mat-sidenav,mat-drawer,.mat-drawer-opened,[data-test-id="side-nav"]');
-    var menuPane = !drawer ? target.closest('.cdk-overlay-pane [role="menu"],.cdk-overlay-pane .mat-mdc-menu-panel') : null;
-    if (!drawer && !menuPane) return;
+    var sidebar = findOpenSidebar();
+    var menus = findOpenFloatingMenus();
 
-    var item = target.closest('a,button,[role="button"],[role="menuitem"],[role="link"],[role="listitem"],[data-test-id="conversation"]');
-    if (!item) return;
-    if (drawer && !drawer.contains(item)) return;
-    if (menuPane && !menuPane.contains(item)) return;
-    if (shouldKeepDrawerOpen(target, item)) return;
-
-    // For items inside an overlay menu popped from the sidebar (e.g. Usage / Activity / Extensions),
-    // skip destructive/chat-management actions that open rename/delete dialogs on the sidebar itself
-    if (menuPane) {
-      var mText = norm(item.textContent) + ' ' + norm(item.getAttribute('aria-label'));
-      if (/(?:rename|delete|pin|unpin|重命名|删除|置顶|取消置顶|刪除|置頂)/i.test(mText)) return;
+    // Case 1: Clicked inside an open floating menu (e.g. Settings menu -> "用量限额", "管理订阅", "Gem", "个性化智能服务")
+    for (var i = 0; i < menus.length; i++) {
+      if (menus[i].contains(target)) {
+        var mItem = target.closest('a,button,[role="menuitem"],[role="button"],[role="link"],li');
+        if (!mItem || !menus[i].contains(mItem)) return;
+        if (isSubmenuOrToggle(mItem)) return;
+        var mText = norm(mItem.textContent) + ' ' + norm(mItem.getAttribute('aria-label'));
+        if (!mText || RE_KEEP_MENU_ITEM.test(mText)) return;
+        scheduleDrawerClose(true, 260);
+        return;
+      }
     }
 
-    scheduleDrawerClose();
+    // Case 2: Clicked inside the open sidebar (classic or new Agent sidebar)
+    if (!sidebar || !sidebar.contains(target)) return;
+    var item = target.closest('a,button,[role="button"],[role="menuitem"],[role="link"],[role="listitem"],[data-test-id="conversation"]');
+    if (!item || !sidebar.contains(item)) return;
+
+    // Ignore top header buttons (search, close) and bottom footer (avatar, settings gear)
+    var sr = sidebar.getBoundingClientRect();
+    var ir = item.getBoundingClientRect();
+    if (ir.top < sr.top + 88) return;
+    if (ir.bottom > sr.bottom - 76 && (item.matches('a[href*="/SignOutOptions"]') || ir.width < 80)) return;
+    if (isSubmenuOrToggle(item)) return;
+
+    var text = norm(item.textContent);
+    var label = norm(item.getAttribute('aria-label'));
+
+    // Skip icon-only action buttons inside the sidebar (e.g. 3-dot menu on chat rows, filter funnel, settings gear)
+    if (!text) return;
+    if (RE_KEEP_SIDEBAR.test(text)) return;
+    if (label && RE_KEEP_LABEL.test(label) && !item.closest('[data-test-id="conversation"],a[href*="/app/"]')) return;
+    // Skip tiny right-aligned action buttons inside conversation items
+    if (ir.width < 60 && ir.left > sr.left + sr.width * 0.65) return;
+
+    scheduleDrawerClose(false, 220);
   }
+
+  // ---- Native Gemini Grey Quote Helper (triggered from Android ActionMode "Ask Gemini")
+  window.__glpTryNativeQuote = function () {
+    var sel = window.getSelection();
+    var text = sel ? sel.toString().trim() : '';
+    var inEd = false;
+    var inReply = false;
+    var range = null;
+    try {
+      if (sel && sel.rangeCount > 0) range = sel.getRangeAt(0);
+      var n = sel && sel.anchorNode;
+      var el = n && (n.nodeType === 1 ? n : n.parentElement);
+      inEd = !!(el && el.closest && el.closest('rich-textarea,.ql-editor,textarea'));
+      inReply = !!(el && el.closest && el.closest('model-response,message-content,response-container,.response-content,.model-response-text'));
+    } catch (e) {}
+
+    function findNativeAskBtn() {
+      var btns = document.querySelectorAll('button,[role="button"]');
+      for (var i = btns.length - 1; i >= 0; i--) {
+        var b = btns[i];
+        if (!isVisible(b)) continue;
+        if (b.closest('rich-textarea,.ql-editor,bard-sidenav,mat-drawer')) continue;
+        var t = norm(b.textContent);
+        var l = norm(b.getAttribute('aria-label'));
+        if (/^(?:ask\s+gemini|向\s*gemini\s*提问|向\s*gemini\s*提問|quote|引用)$/i.test(t) ||
+            /^(?:ask\s+gemini|向\s*gemini\s*提问|向\s*gemini\s*提問|quote\s+reply|引用回复|引用回覆)$/i.test(l)) {
+          return b;
+        }
+      }
+      return null;
+    }
+
+    if (!text || inEd) {
+      return { text: '', inEd: inEd, clickedNative: false };
+    }
+
+    // 1. If Gemini already rendered its native floating "Ask Gemini" button, click it immediately
+    var existing = findNativeAskBtn();
+    if (existing) {
+      existing.click();
+      return { text: text, inEd: false, clickedNative: true };
+    }
+
+    // 2. Otherwise synthesize desktop mouseup/pointerup at selection rect so Gemini spawns its native quote tooltip
+    if (inReply && range) {
+      try {
+        var rect = range.getBoundingClientRect();
+        var cx = Math.round(rect.left + rect.width / 2);
+        var cy = Math.round(rect.top + rect.height / 2);
+        var target = range.endContainer;
+        if (target && target.nodeType !== 1) target = target.parentElement;
+        if (target) {
+          target.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: cx, clientY: cy, pointerType: 'mouse', isPrimary: true }));
+          target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: cx, clientY: cy, button: 0 }));
+        }
+        document.dispatchEvent(new Event('selectionchange'));
+      } catch (e) {}
+    }
+
+    var spawned = findNativeAskBtn();
+    if (spawned) {
+      spawned.click();
+      return { text: text, inEd: false, clickedNative: true };
+    }
+
+    return { text: text, inEd: false, clickedNative: false, waitForNative: inReply };
+  };
+
+  window.__glpClickNativeAskIfPresent = function () {
+    var btns = document.querySelectorAll('button,[role="button"]');
+    for (var i = btns.length - 1; i >= 0; i--) {
+      var b = btns[i];
+      if (!isVisible(b)) continue;
+      if (b.closest('rich-textarea,.ql-editor,bard-sidenav,mat-drawer')) continue;
+      var t = norm(b.textContent);
+      var l = norm(b.getAttribute('aria-label'));
+      if (/^(?:ask\s+gemini|向\s*gemini\s*提问|向\s*gemini\s*提問|quote|引用)$/i.test(t) ||
+          /^(?:ask\s+gemini|向\s*gemini\s*提问|向\s*gemini\s*提問|quote\s+reply|引用回复|引用回覆)$/i.test(l)) {
+        b.click();
+        return true;
+      }
+    }
+    return false;
+  };
 
   function start() {
     scan();
-    setTimeout(scan, 600);
-    setTimeout(scan, 1500);
-    setTimeout(scan, 3000);
+    setTimeout(scan, 800);
+    setTimeout(scan, 2200);
     document.addEventListener('click', onDocumentClick, false);
+    window.addEventListener('scroll', onScrollActivity, { capture: true, passive: true });
+    window.addEventListener('touchmove', onScrollActivity, { capture: true, passive: true });
     if (document.documentElement) {
-      new MutationObserver(schedule).observe(document.documentElement, {
+      new MutationObserver(scheduleScan).observe(document.documentElement, {
         childList: true,
         subtree: true
       });
