@@ -36,7 +36,7 @@ jobs:
       - name: Version
         id: ver
         env:
-          RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}
+          RELEASE: ${{ github.event_name == 'push' || inputs.release }}
           BUMP: ${{ github.event_name == 'workflow_dispatch' && inputs.release && inputs.bump }}
           DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnostics }}
         run: |
