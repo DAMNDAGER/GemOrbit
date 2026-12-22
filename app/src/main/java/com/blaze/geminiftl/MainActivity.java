@@ -364,7 +364,7 @@ public class MainActivity extends Activity {
                     String quote = pendingQuoteText;
                     pendingQuoteText = null;
                     focusPromptPending = false;
-                    injectQuotedText(quote);
+                    showQuoteCardOrFallback(quote);
                 } else if (focusPromptPending && !mainFrameError) {
                     focusPromptPending = false;
                     focusPrompt();
@@ -904,7 +904,7 @@ public class MainActivity extends Activity {
         String incomingQuote = extractIncomingText(intent);
         if (incomingQuote != null) {
             if (hasLoadedOnce && !waitingForVpn && chatWebView != null && isGeminiUrl(chatWebView.getUrl())) {
-                injectQuotedText(incomingQuote);
+                showQuoteCardOrFallback(incomingQuote);
             } else {
                 pendingQuoteText = incomingQuote;
             }
@@ -984,28 +984,47 @@ public class MainActivity extends Activity {
                     return;
                 }
                 if (waitForNative && chatWebView != null) {
-                    // Wait one Angular cycle for Gemini's native quote tooltip to spawn before finishing ActionMode
-                    barHandler.postDelayed(() -> {
-                        if (chatWebView == null) {
-                            mode.finish();
-                            return;
-                        }
-                        chatWebView.evaluateJavascript("(function(){return !!(window.__glpClickNativeAskIfPresent&&window.__glpClickNativeAskIfPresent());})()", ok -> {
-                            mode.finish();
-                            if ("true".equals(ok)) {
-                                barHandler.postDelayed(this::focusPrompt, 80);
-                            } else {
-                                barHandler.postDelayed(() -> injectQuotedText(text), 60);
-                            }
-                        });
-                    }, 100);
+                    pollNativeQuote(mode, text, 0);
                     return;
                 }
                 mode.finish();
-                barHandler.postDelayed(() -> injectQuotedText(text), 60);
+                barHandler.postDelayed(() -> showQuoteCardOrFallback(text), 60);
             } catch (Exception e) {
                 mode.finish();
                 Log.w(TAG, "[quoteCurrentWebSelection]", e);
+            }
+        });
+    }
+
+    private void pollNativeQuote(final ActionMode mode, final String text, final int attempt) {
+        final int[] delays = {110, 130, 150};
+        barHandler.postDelayed(() -> {
+            if (chatWebView == null) {
+                mode.finish();
+                return;
+            }
+            chatWebView.evaluateJavascript("(function(){return !!(window.__glpClickNativeAskIfPresent&&window.__glpClickNativeAskIfPresent());})()", ok -> {
+                if ("true".equals(ok)) {
+                    mode.finish();
+                    barHandler.postDelayed(this::focusPrompt, 80);
+                } else if (attempt + 1 < delays.length) {
+                    pollNativeQuote(mode, text, attempt + 1);
+                } else {
+                    mode.finish();
+                    barHandler.postDelayed(() -> showQuoteCardOrFallback(text), 60);
+                }
+            });
+        }, delays[attempt]);
+    }
+
+    private void showQuoteCardOrFallback(final String rawText) {
+        if (chatWebView == null || rawText == null || rawText.trim().isEmpty()) return;
+        chatWebView.requestFocus();
+        String js = "(function(t){return !!(window.__glpSetQuoteCard&&window.__glpSetQuoteCard(t));})("
+                + JSONObject.quote(rawText.trim()) + ");";
+        chatWebView.evaluateJavascript(js, ok -> {
+            if (!"true".equals(ok)) {
+                injectQuotedText(rawText);
             }
         });
     }
