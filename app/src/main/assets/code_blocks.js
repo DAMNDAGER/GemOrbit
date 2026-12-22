@@ -30,7 +30,7 @@ html[data-ftl-theme="dark"]{
   --ftl-numc:#fbbf24;--ftl-attr:#7dd3fc;--ftl-var:#d1d5db;--ftl-tag:#4ade80;
   --ftl-cmt:#8b949e;--ftl-add:#4ade80;--ftl-add-bg:rgba(34,197,94,.16);--ftl-del:#f87171;--ftl-del-bg:rgba(239,68,68,.16)
 }
-code-block{--ftl-fs:13px;--ftl-lh:1.6;--ftl-px:16px;--ftl-py:12px;--ftl-lines:${LINES};--ftl-d:2;--ftl-gw:calc(var(--ftl-d) * 1ch + 30px);display:block!important;margin:12px 0!important;width:auto!important;max-width:none!important;transform:none!important}
+code-block{--ftl-fs:13px;--ftl-lh:21px;--ftl-px:16px;--ftl-py:12px;--ftl-lines:${LINES};--ftl-d:2;--ftl-gw:calc(var(--ftl-d) * 1ch + 30px);--ftl-collapsed-h:calc(var(--ftl-lines) * var(--ftl-lh) + var(--ftl-py));display:block!important;margin:12px 0!important;width:auto!important;max-width:none!important;transform:none!important}
 code-block .code-block{display:block!important;width:auto!important;max-width:none!important;transform:none!important;background:var(--ftl-bg)!important;border:1px solid var(--ftl-border)!important;border-radius:12px!important;box-shadow:var(--ftl-sh)!important;overflow:hidden!important;color:var(--ftl-fg)!important;padding:0!important;margin:0!important}
 code-block .code-block>*{margin-left:0!important;margin-right:0!important;max-width:none!important;transform:none!important}
 code-block .code-block-decoration{display:flex!important;align-items:center!important;justify-content:space-between!important;box-sizing:border-box!important;width:100%!important;min-height:44px!important;margin:0!important;padding:2px 6px 2px 16px!important;border-radius:0!important;background:var(--ftl-hdr)!important;border-bottom:1px solid var(--ftl-border)!important;color:var(--ftl-muted)!important;--gem-sys-color--on-surface:var(--ftl-muted);--mat-icon-button-icon-color:var(--ftl-muted)}
@@ -43,17 +43,17 @@ code-block .ftl-collapse-btn,code-block .ftl-x{all:unset;box-sizing:border-box;d
 code-block .ftl-collapse-btn svg,code-block .ftl-x svg{width:22px;height:22px}
 code-block .ftl-x{display:none}
 code-block[data-ftl="short"] .ftl-collapse-btn{display:none!important}
-code-block .formatted-code-block-internal-container,code-block .animated-opacity,code-block .ftl-host{position:relative;margin:0!important;padding:0!important;border-radius:0!important;background:transparent!important;overflow:visible!important;max-height:none!important}
-code-block .ftl-host{display:grid!important;grid-template-columns:var(--ftl-gw) minmax(0,1fr)!important;align-items:stretch!important}
-code-block .ftl-host>*{grid-column:1/-1}
-code-block .ftl-host>.ftl-gutter{grid-column:1;position:relative;min-width:0;overflow:hidden;box-sizing:border-box;background:var(--ftl-bg);border-right:1px solid var(--ftl-gutter-sep);-webkit-user-select:none;user-select:none;pointer-events:none}
-code-block .ftl-host>.ftl-gutter>div{position:absolute;top:0;left:0;right:0;box-sizing:border-box;padding:var(--ftl-py) 10px var(--ftl-py) 14px;color:var(--ftl-num);font-family:${MONO};font-size:var(--ftl-fs);line-height:var(--ftl-lh);text-align:right;white-space:pre}
-code-block .ftl-host>pre{grid-column:2;min-width:0!important}
-code-block pre{box-sizing:border-box!important;width:auto!important;max-width:none!important;margin:0!important;padding:var(--ftl-py) 0!important;border-radius:0!important;background:var(--ftl-bg)!important;overflow:auto!important;scrollbar-width:thin;scrollbar-color:var(--ftl-scroll) transparent}
+code-block .formatted-code-block-internal-container,code-block .animated-opacity,code-block .ftl-host{position:relative;margin:0!important;padding:0!important;border:0!important;border-radius:0!important;background:var(--ftl-bg)!important;background-image:none!important;overflow:hidden!important;max-height:none!important}
+code-block .ftl-host{display:flex!important;flex-direction:row!important;align-items:stretch!important}
+code-block .ftl-host>.ftl-gutter{flex:0 0 var(--ftl-gw)!important;width:var(--ftl-gw)!important;position:static!important;min-width:0;overflow:hidden!important;box-sizing:border-box;background:var(--ftl-bg)!important;border-right:1px solid var(--ftl-gutter-sep)!important;-webkit-user-select:none;user-select:none;pointer-events:none}
+code-block .ftl-host>.ftl-gutter>div{position:static!important;box-sizing:border-box;padding:var(--ftl-py) 10px var(--ftl-py) 14px;color:var(--ftl-num);font-family:${MONO};font-size:var(--ftl-fs);line-height:var(--ftl-lh);text-align:right;white-space:pre}
+code-block .ftl-host>pre{flex:1 1 0!important;min-width:0!important}
+code-block pre{box-sizing:border-box!important;width:auto!important;max-width:none!important;margin:0!important;padding:var(--ftl-py) 0!important;border:0!important;outline:0!important;box-shadow:none!important;border-radius:0!important;background:var(--ftl-bg)!important;background-image:none!important;overflow-x:auto!important;overflow-y:hidden!important;scrollbar-width:thin;scrollbar-color:var(--ftl-scroll) transparent}
 code-block pre,code-block pre code,code-block code.formatted{font-family:${MONO}!important;font-size:var(--ftl-fs)!important;line-height:var(--ftl-lh)!important;color:var(--ftl-fg)!important;background:transparent!important;white-space:pre!important;tab-size:4}
-code-block pre code{display:block!important;box-sizing:border-box!important;width:max-content!important;min-width:100%!important;margin:0!important;padding:0 var(--ftl-px) 0 6px!important;border:0!important;overflow:visible!important}
-code-block pre span{background:transparent!important;font-size:inherit!important;line-height:inherit!important}
-code-block[data-ftl="collapsed"] pre{max-height:calc(var(--ftl-lines) * var(--ftl-fs) * var(--ftl-lh) + var(--ftl-py))!important;padding-bottom:0!important;overflow-y:hidden!important;scrollbar-width:none}
+code-block pre code{display:block!important;box-sizing:border-box!important;width:max-content!important;min-width:100%!important;margin:0!important;padding:0 var(--ftl-px) 0 6px!important;border:0!important;outline:0!important;box-shadow:none!important;overflow:visible!important}
+code-block pre span{background:transparent!important;border:0!important;outline:0!important;box-shadow:none!important;font-size:inherit!important;line-height:inherit!important}
+code-block[data-ftl="collapsed"] .formatted-code-block-internal-container,code-block[data-ftl="collapsed"] .ftl-host{max-height:var(--ftl-collapsed-h)!important;overflow:hidden!important}
+code-block[data-ftl="collapsed"] pre{max-height:var(--ftl-collapsed-h)!important;padding-bottom:0!important;overflow-x:auto!important;overflow-y:hidden!important;scrollbar-width:none}
 code-block[data-ftl="collapsed"] pre::-webkit-scrollbar{display:none}
 code-block .ftl-more{display:none;align-items:center;justify-content:center;gap:6px;padding:10px 12px;border-top:1px solid var(--ftl-border);background:var(--ftl-hdr);color:var(--ftl-muted);font:500 12px/1 ${SANS};cursor:pointer;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
 code-block[data-ftl="collapsed"] .ftl-more{display:flex}
@@ -327,21 +327,22 @@ code-block .hljs-deletion{color:var(--ftl-del)!important;background:var(--ftl-de
     if (gutter.nextSibling !== pre) parent.insertBefore(gutter, pre);
 
     const total = Math.max(lines, 1);
-    if (gutter.dataset.n !== String(total)) {
-      gutter.dataset.n = String(total);
+    const state = lines <= LINES ? 'short' : fs === block ? 'full' : 'collapsed';
+    if (block.dataset.ftl !== state) block.dataset.ftl = state;
+
+    const shownLines = state === 'collapsed' ? Math.min(total, LINES) : total;
+    if (gutter.dataset.n !== String(shownLines)) {
+      gutter.dataset.n = String(shownLines);
       let nums = '1';
-      for (let i = 2; i <= total; i++) nums += '\n' + i;
+      for (let i = 2; i <= shownLines; i++) nums += '\n' + i;
       gutter.firstChild.textContent = nums;
     }
 
-    const digits = String(Math.max(2, String(total).length));
+    const digits = String(Math.max(2, String(shownLines).length));
     if (block.dataset.ftlD !== digits) {
       block.dataset.ftlD = digits;
       block.style.setProperty('--ftl-d', digits);
     }
-
-    const state = lines <= LINES ? 'short' : fs === block ? 'full' : 'collapsed';
-    if (block.dataset.ftl !== state) block.dataset.ftl = state;
 
     const hidden = lines - LINES;
     const label = 'Show ' + hidden + ' more line' + (hidden === 1 ? '' : 's');

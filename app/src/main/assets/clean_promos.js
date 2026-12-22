@@ -514,7 +514,6 @@
     var cur = location.href;
     if (cur === lastHref) return;
     lastHref = cur;
-    if (window.__glpClearQuoteCard) window.__glpClearQuoteCard();
     if (!isNarrowScreen()) return;
     if (Date.now() - lastSidebarClickTs < 2000 && findOpenSidebar()) {
       scheduleDrawerClose(false, 240);
@@ -542,336 +541,50 @@
     });
   } catch (e) {}
 
-  // ---- Native Gemini Grey Quote Helper + Material 3 Grey Quote Card Fallback (triggered from ActionMode "Ask Gemini")
-  function visibleButtonText(el) {
-    if (!el) return '';
-    try {
-      var clone = el.cloneNode(true);
-      var icons = clone.querySelectorAll('mat-icon,.material-icons,.material-symbols-outlined,.google-symbols,svg');
-      for (var i = 0; i < icons.length; i++) {
-        if (icons[i].parentNode) icons[i].parentNode.removeChild(icons[i]);
+  // ---- Passive wake-up for Gemini's 100% OFFICIAL native quote tooltip on touch text selection
+  // Zero custom UI, zero fake quote cards, zero Markdown ("> ") fallback, zero position changes.
+  // Android WebView touch selection fires selectionchange without desktop mouseup/pointerup;
+  // dispatching standard mouse completion events lets Gemini's own UI render its official native quote button.
+  var selWakeTimer = 0;
+  var lastWokenSel = '';
+  function onSelectionChange() {
+    clearTimeout(selWakeTimer);
+    selWakeTimer = setTimeout(function () {
+      selWakeTimer = 0;
+      if (document.hidden) return;
+      var sel = window.getSelection();
+      var text = sel ? sel.toString().trim() : '';
+      if (!text) {
+        lastWokenSel = '';
+        return;
       }
-      return norm(clone.textContent);
-    } catch (e) {
-      return norm(el.textContent);
-    }
-  }
-
-  var RE_NATIVE_ASK_BTN = /(?:^|\b)(?:ask\s+gemini|向\s*gemini\s*提问|向\s*gemini\s*提問|问问\s*gemini|詢問\s*gemini|quote\s+reply|引用回复|引用回覆|引用并提问)(?:$|\b)/i;
-
-  function findNativeAskBtn() {
-    var btns = document.querySelectorAll('button,[role="button"]');
-    for (var i = btns.length - 1; i >= 0; i--) {
-      var b = btns[i];
-      if (!isVisible(b)) continue;
-      if (b.closest('rich-textarea,.ql-editor,bard-sidenav,mat-drawer,#glp-quote-card')) continue;
-      var t = visibleButtonText(b);
-      var l = norm(b.getAttribute('aria-label')) || norm(b.getAttribute('title'));
-      if ((t.length > 0 && t.length <= 36 && RE_NATIVE_ASK_BTN.test(t)) ||
-          (l.length > 0 && l.length <= 48 && RE_NATIVE_ASK_BTN.test(l))) {
-        return b;
-      }
-    }
-    return null;
-  }
-
-  window.__glpTryNativeQuote = function () {
-    var sel = window.getSelection();
-    var text = sel ? sel.toString().trim() : '';
-    var inEd = false;
-    var inReply = false;
-    var range = null;
-    try {
-      if (sel && sel.rangeCount > 0) range = sel.getRangeAt(0).cloneRange();
-      var n = sel && sel.anchorNode;
-      var el = n && (n.nodeType === 1 ? n : n.parentElement);
-      inEd = !!(el && el.closest && el.closest('rich-textarea,.ql-editor,textarea'));
-      inReply = !!(el && el.closest && el.closest('model-response,message-content,response-container,.response-content,.model-response-text'));
-    } catch (e) {}
-
-    if (!text || inEd) {
-      return { text: '', inEd: inEd, clickedNative: false, waitForNative: false };
-    }
-
-    // 1. If Gemini already rendered its native floating "Ask Gemini" button, click it immediately
-    var existing = findNativeAskBtn();
-    if (existing) {
-      existing.click();
-      return { text: text, inEd: false, clickedNative: true, waitForNative: false };
-    }
-
-    // 2. Otherwise synthesize desktop mousedown->mouseup/pointerup sequence while preserving selection
-    if (inReply && range) {
+      if (text === lastWokenSel || !sel.rangeCount) return;
       try {
+        var range = sel.getRangeAt(0).cloneRange();
+        var anchor = sel.anchorNode;
+        var el = anchor && (anchor.nodeType === 1 ? anchor : anchor.parentElement);
+        if (!el || !el.closest) return;
+        if (el.closest('rich-textarea,.ql-editor,textarea,input,bard-sidenav,mat-drawer')) return;
+        if (!el.closest('model-response,message-content,response-container,.response-content,.model-response-text')) return;
         var rect = range.getBoundingClientRect();
-        var sx = Math.round(rect.left + 2);
-        var sy = Math.round(rect.top + 2);
-        var ex = Math.round(rect.right - 2);
-        var ey = Math.round(rect.bottom - 2);
-        var startEl = range.startContainer;
-        if (startEl && startEl.nodeType !== 1) startEl = startEl.parentElement;
+        if (!rect || (!rect.width && !rect.height)) return;
         var endEl = range.endContainer;
         if (endEl && endEl.nodeType !== 1) endEl = endEl.parentElement;
-
-        if (startEl) {
-          startEl.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: sx, clientY: sy, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 1 }));
-          startEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: sx, clientY: sy, button: 0, buttons: 1 }));
-        }
-        // Ensure selection stayed intact
-        if (sel && sel.rangeCount === 0) {
-          sel.addRange(range);
-        }
-        if (endEl) {
-          endEl.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: ex, clientY: ey, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 0 }));
-          endEl.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: ex, clientY: ey, button: 0, buttons: 0 }));
-        }
-        document.dispatchEvent(new Event('selectionchange'));
+        if (!endEl) return;
+        lastWokenSel = text;
+        var ex = Math.round(rect.right - 2);
+        var ey = Math.round(rect.bottom - 2);
+        endEl.dispatchEvent(new PointerEvent('pointerup', {
+          bubbles: true, cancelable: true, view: window,
+          clientX: ex, clientY: ey, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 0
+        }));
+        endEl.dispatchEvent(new MouseEvent('mouseup', {
+          bubbles: true, cancelable: true, view: window,
+          clientX: ex, clientY: ey, button: 0, buttons: 0
+        }));
+        if (sel.rangeCount === 0) sel.addRange(range);
       } catch (e) {}
-    }
-
-    var spawned = findNativeAskBtn();
-    if (spawned) {
-      spawned.click();
-      return { text: text, inEd: false, clickedNative: true, waitForNative: false };
-    }
-
-    return { text: text, inEd: false, clickedNative: false, waitForNative: inReply };
-  };
-
-  window.__glpClickNativeAskIfPresent = function () {
-    var b = findNativeAskBtn();
-    if (b) {
-      b.click();
-      return true;
-    }
-    return false;
-  };
-
-  // ---- Material 3 Native-Style Grey Quote Card (used when Gemini mobile web doesn't spawn its desktop tooltip)
-  var pendingQuote = '';
-  var bypassSendIntercept = false;
-
-  function isDarkPage() {
-    try {
-      var bg = getComputedStyle(document.body).backgroundColor;
-      var m = bg && bg.match(/[\d.]+/g);
-      if (!m || m.length < 3) return false;
-      var lum = (+m[0] * 299 + +m[1] * 587 + +m[2] * 114) / 1000;
-      return lum < 128;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  function findPromptEditor() {
-    return document.querySelector('rich-textarea .ql-editor,.ql-editor[contenteditable="true"],textarea');
-  }
-
-  function findQuoteAnchor(ed) {
-    if (!ed) return null;
-    // Start from the outer input box so we NEVER inject inside .text-input-field's CSS Grid/Flex row
-    var box = ed.closest('input-area-v2') || ed.closest('.input-area-container') || ed.closest('.text-input-field') || ed.closest('rich-textarea') || ed;
-    // Walk up if parent is a CSS Grid or horizontal flex row so inserting a sibling before `box` never shifts columns
-    for (var depth = 0; depth < 6 && box && box.parentElement && box.parentElement !== document.body; depth++) {
-      var pcs = getComputedStyle(box.parentElement);
-      var disp = pcs.display || '';
-      var isGrid = disp.indexOf('grid') >= 0;
-      var isRowFlex = disp.indexOf('flex') >= 0 && (pcs.flexDirection || 'row').indexOf('column') < 0;
-      if (!isGrid && !isRowFlex) break;
-      box = box.parentElement;
-    }
-    return box && box.parentElement ? box : null;
-  }
-
-  function removeQuoteCard() {
-    pendingQuote = '';
-    var old = document.getElementById('glp-quote-card');
-    if (old && old.parentNode) old.parentNode.removeChild(old);
-  }
-  window.__glpClearQuoteCard = removeQuoteCard;
-
-  function prependQuoteToEditor(ed, rawText) {
-    if (!ed || !rawText) return false;
-    var lines = rawText.trim().split(/\r?\n/);
-    var quoteBlock = lines.map(function (l) { return '> ' + l; }).join('\n') + '\n\n';
-    if (ed.tagName === 'TEXTAREA') {
-      ed.value = quoteBlock + (ed.value || '');
-      ed.dispatchEvent(new Event('input', { bubbles: true }));
-      return true;
-    }
-    ed.focus();
-    try {
-      var r = document.createRange();
-      r.selectNodeContents(ed);
-      r.collapse(true);
-      var s = window.getSelection();
-      s.removeAllRanges();
-      s.addRange(r);
-      if (document.execCommand('insertText', false, quoteBlock)) {
-        return true;
-      }
-    } catch (e) {}
-    // Fallback DOM prepend
-    var frag = document.createDocumentFragment();
-    quoteBlock.split('\n').forEach(function (l) {
-      var p = document.createElement('p');
-      if (l) p.textContent = l;
-      else p.appendChild(document.createElement('br'));
-      frag.appendChild(p);
-    });
-    ed.insertBefore(frag, ed.firstChild);
-    ed.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: quoteBlock }));
-    return true;
-  }
-
-  function findSendButton() {
-    var btns = document.querySelectorAll(
-      'button.send-button,[data-test-id="send-button"],button[aria-label*="Send" i],button[aria-label*="发送"],button[aria-label*="傳送"],button[aria-label*="Submit" i],button[aria-label*="提交"]'
-    );
-    for (var i = 0; i < btns.length; i++) {
-      if (isVisible(btns[i]) && !btns[i].disabled) return btns[i];
-    }
-    return null;
-  }
-
-  function flushQuoteAndSend(sendBtn) {
-    if (!pendingQuote) return;
-    var ed = findPromptEditor();
-    if (!ed) return;
-    var q = pendingQuote;
-    removeQuoteCard();
-    prependQuoteToEditor(ed, q);
-    bypassSendIntercept = true;
-    setTimeout(function () {
-      try {
-        var btn = (sendBtn && sendBtn.isConnected && !sendBtn.disabled) ? sendBtn : findSendButton();
-        if (btn) btn.click();
-      } finally {
-        setTimeout(function () { bypassSendIntercept = false; }, 120);
-      }
-    }, 35);
-  }
-
-  window.__glpSetQuoteCard = function (rawText) {
-    var text = (rawText || '').trim();
-    if (!text) return false;
-    var ed = findPromptEditor();
-    if (!ed) return false;
-    var anchor = findQuoteAnchor(ed);
-    if (!anchor || !anchor.parentElement) return false;
-
-    if (window.__glpCloseTopLayer) window.__glpCloseTopLayer();
-    try {
-      var s = window.getSelection();
-      if (s && s.rangeCount) s.removeAllRanges();
-    } catch (e) {}
-
-    removeQuoteCard();
-    pendingQuote = text;
-
-    var dark = isDarkPage();
-    var anchorRect = anchor.getBoundingClientRect();
-    var targetWidth = anchorRect && anchorRect.width >= 200 ? Math.round(anchorRect.width) + 'px' : 'calc(100% - 24px)';
-    var card = document.createElement('div');
-    card.id = 'glp-quote-card';
-    card.style.cssText = [
-      'display:flex',
-      'align-items:flex-start',
-      'gap:8px',
-      'flex:0 0 auto',
-      'grid-column:1 / -1',
-      'width:' + targetWidth,
-      'max-width:calc(100% - 16px)',
-      'margin:0 auto 8px auto',
-      'padding:10px 14px',
-      'border-radius:16px',
-      'background:' + (dark ? '#282A2C' : '#F0F4F9'),
-      'border:1px solid ' + (dark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.07)'),
-      'box-shadow:' + (dark ? '0 1px 4px rgba(0,0,0,0.28)' : '0 1px 4px rgba(0,0,0,0.06)'),
-      'color:' + (dark ? '#C4C7C5' : '#444746'),
-      'font:400 13px/1.45 system-ui,-apple-system,Roboto,sans-serif',
-      'box-sizing:border-box',
-      'position:relative',
-      'z-index:2'
-    ].join(';');
-
-    var icon = document.createElement('span');
-    icon.textContent = '\u21B3';
-    icon.style.cssText = 'flex:0 0 auto;font-size:15px;line-height:1.3;opacity:0.75;user-select:none;';
-
-    var body = document.createElement('div');
-    body.textContent = text;
-    body.style.cssText = [
-      'flex:1 1 auto',
-      'min-width:0',
-      'display:-webkit-box',
-      '-webkit-line-clamp:2',
-      '-webkit-box-orient:vertical',
-      'overflow:hidden',
-      'text-overflow:ellipsis',
-      'word-break:break-word'
-    ].join(';');
-
-    var close = document.createElement('button');
-    close.type = 'button';
-    close.setAttribute('aria-label', 'Dismiss quote');
-    close.textContent = '\u00D7';
-    close.style.cssText = [
-      'flex:0 0 auto',
-      'border:none',
-      'background:transparent',
-      'color:' + (dark ? '#9AA0A6' : '#5F6368'),
-      'font:400 18px/1 system-ui,sans-serif',
-      'padding:0 4px',
-      'margin:-2px -4px 0 0',
-      'cursor:pointer'
-    ].join(';');
-    close.addEventListener('click', function (ev) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      removeQuoteCard();
-    });
-
-    card.appendChild(icon);
-    card.appendChild(body);
-    card.appendChild(close);
-    card.addEventListener('click', function () {
-      var curEd = findPromptEditor();
-      if (curEd) curEd.focus();
-    });
-
-    anchor.parentElement.insertBefore(card, anchor);
-    try { ed.scrollIntoView({ block: 'nearest' }); } catch (e) {}
-    ed.click();
-    ed.focus();
-    return true;
-  };
-
-  function onSendClickCapture(e) {
-    if (!pendingQuote || bypassSendIntercept) return;
-    var target = e.target;
-    if (!target || !target.closest) return;
-    var btn = target.closest(
-      'button.send-button,[data-test-id="send-button"],button[aria-label*="Send" i],button[aria-label*="发送"],button[aria-label*="傳送"],button[aria-label*="Submit" i],button[aria-label*="提交"]'
-    );
-    if (!btn || btn.disabled) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.stopImmediatePropagation();
-    flushQuoteAndSend(btn);
-  }
-
-  function onEditorKeydownCapture(e) {
-    if (!pendingQuote || bypassSendIntercept) return;
-    if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
-    var target = e.target;
-    if (!target || !target.closest || !target.closest('rich-textarea,.ql-editor,textarea')) return;
-    var btn = findSendButton();
-    if (!btn) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.stopImmediatePropagation();
-    flushQuoteAndSend(btn);
+    }, 220);
   }
 
   function start() {
@@ -880,8 +593,7 @@
     setTimeout(scan, 2200);
     // Capture phase guarantees sidebar clicks are seen before Angular stopPropagation() or DOM remount
     document.addEventListener('click', onDocumentClick, true);
-    document.addEventListener('click', onSendClickCapture, true);
-    document.addEventListener('keydown', onEditorKeydownCapture, true);
+    document.addEventListener('selectionchange', onSelectionChange, { passive: true });
     window.addEventListener('scroll', onScrollActivity, { capture: true, passive: true });
     window.addEventListener('touchmove', onScrollActivity, { capture: true, passive: true });
     if (document.documentElement) {

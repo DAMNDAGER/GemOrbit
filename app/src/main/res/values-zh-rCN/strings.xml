@@ -28,5 +28,4 @@
     <string name="net_error_retry">重试</string>
     <string name="shortcut_reload">重新加载</string>
     <string name="shortcut_reload_long">重新加载 Gemini</string>
-    <string name="ask_gemini">向 Gemini 提问</string>
 </resources>
