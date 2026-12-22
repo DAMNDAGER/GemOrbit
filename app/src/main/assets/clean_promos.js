@@ -667,12 +667,20 @@
     return document.querySelector('rich-textarea .ql-editor,.ql-editor[contenteditable="true"],textarea');
   }
 
-  function findQuoteHost(ed) {
+  function findQuoteAnchor(ed) {
     if (!ed) return null;
-    var inputArea = ed.closest('input-area-v2,.input-area-container,.text-input-field,form');
-    if (inputArea) return inputArea;
-    var rt = ed.closest('rich-textarea');
-    return rt && rt.parentElement ? rt.parentElement : ed.parentElement;
+    // Start from the outer input box so we NEVER inject inside .text-input-field's CSS Grid/Flex row
+    var box = ed.closest('input-area-v2') || ed.closest('.input-area-container') || ed.closest('.text-input-field') || ed.closest('rich-textarea') || ed;
+    // Walk up if parent is a CSS Grid or horizontal flex row so inserting a sibling before `box` never shifts columns
+    for (var depth = 0; depth < 6 && box && box.parentElement && box.parentElement !== document.body; depth++) {
+      var pcs = getComputedStyle(box.parentElement);
+      var disp = pcs.display || '';
+      var isGrid = disp.indexOf('grid') >= 0;
+      var isRowFlex = disp.indexOf('flex') >= 0 && (pcs.flexDirection || 'row').indexOf('column') < 0;
+      if (!isGrid && !isRowFlex) break;
+      box = box.parentElement;
+    }
+    return box && box.parentElement ? box : null;
   }
 
   function removeQuoteCard() {
@@ -749,8 +757,8 @@
     if (!text) return false;
     var ed = findPromptEditor();
     if (!ed) return false;
-    var host = findQuoteHost(ed);
-    if (!host) return false;
+    var anchor = findQuoteAnchor(ed);
+    if (!anchor || !anchor.parentElement) return false;
 
     if (window.__glpCloseTopLayer) window.__glpCloseTopLayer();
     try {
@@ -762,22 +770,27 @@
     pendingQuote = text;
 
     var dark = isDarkPage();
+    var anchorRect = anchor.getBoundingClientRect();
+    var targetWidth = anchorRect && anchorRect.width >= 200 ? Math.round(anchorRect.width) + 'px' : 'calc(100% - 24px)';
     var card = document.createElement('div');
     card.id = 'glp-quote-card';
     card.style.cssText = [
       'display:flex',
       'align-items:flex-start',
       'gap:8px',
-      'margin:0 0 8px 0',
-      'padding:10px 12px',
-      'border-radius:14px',
+      'flex:0 0 auto',
+      'grid-column:1 / -1',
+      'width:' + targetWidth,
+      'max-width:calc(100% - 16px)',
+      'margin:0 auto 8px auto',
+      'padding:10px 14px',
+      'border-radius:16px',
       'background:' + (dark ? '#282A2C' : '#F0F4F9'),
-      'border:1px solid ' + (dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)'),
+      'border:1px solid ' + (dark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.07)'),
+      'box-shadow:' + (dark ? '0 1px 4px rgba(0,0,0,0.28)' : '0 1px 4px rgba(0,0,0,0.06)'),
       'color:' + (dark ? '#C4C7C5' : '#444746'),
       'font:400 13px/1.45 system-ui,-apple-system,Roboto,sans-serif',
       'box-sizing:border-box',
-      'width:100%',
-      'max-width:100%',
       'position:relative',
       'z-index:2'
     ].join(';');
@@ -827,7 +840,7 @@
       if (curEd) curEd.focus();
     });
 
-    host.insertBefore(card, host.firstChild);
+    anchor.parentElement.insertBefore(card, anchor);
     try { ed.scrollIntoView({ block: 'nearest' }); } catch (e) {}
     ed.click();
     ed.focus();
