@@ -15,12 +15,11 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 
 /**
  * Manages GemOrbit notification channels, strict single-notification replacement,
- * Android 15 / HyperOS heads-up delivery, and quick-action approval buttons.
+ * and Android 15 / HyperOS heads-up delivery.
  */
 final class NotificationHelper {
     static final String CHANNEL_ALERTS = "gemorbit_alerts";
@@ -39,21 +38,19 @@ final class NotificationHelper {
     private static final Map<String, Long> lastTabAlertAt = new HashMap<>();
     private static int activeAlertId = ALERT_NOTIFICATION_ID_A;
 
-    static final class QuickAction {
-        final String frame;
-        final String cardId;
-        final String actionId;
-        final String label;
+    private NotificationHelper() {}
 
-        QuickAction(String frame, String cardId, String actionId, String label) {
-            this.frame = frame == null ? "top" : frame;
-            this.cardId = cardId == null ? "" : cardId;
-            this.actionId = actionId == null ? "" : actionId;
-            this.label = label == null ? "" : label;
-        }
+    static synchronized void resetAllAlerts() {
+        recentFingerprints.clear();
+        lastTabAlertAt.clear();
     }
 
-    private NotificationHelper() {}
+    static synchronized void resetTabAlerts(String tab) {
+        String normTab = TAB_ANTIGRAVITY.equals(tab) ? TAB_ANTIGRAVITY : TAB_GEMINI;
+        String prefix = normTab + "|";
+        recentFingerprints.entrySet().removeIf(e -> e.getKey().startsWith(prefix));
+        lastTabAlertAt.remove(normTab);
+    }
 
     static void ensureChannels(Context context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
@@ -137,10 +134,14 @@ final class NotificationHelper {
             String title,
             String body,
             boolean highUrgency,
-            List<QuickAction> quickActions,
             boolean keepServiceAlive
     ) {
-        if (!hasNotificationPermission(context)) return;
+        if (!hasNotificationPermission(context)) {
+            if (!keepServiceAlive && TaskMonitorService.isRunning()) {
+                TaskMonitorService.stopImmediately(context);
+            }
+            return;
+        }
         ensureChannels(context);
 
         long now = SystemClock.elapsedRealtime();
@@ -151,11 +152,14 @@ final class NotificationHelper {
 
         String fp = normTab + "|" + normKind + "|" + (normTitle + "|" + normBody).hashCode();
         Long lastFp = recentFingerprints.get(fp);
-        if (lastFp != null && (now - lastFp) < DEDUP_WINDOW_MS) {
-            return;
-        }
         Long lastTab = lastTabAlertAt.get(normTab);
-        if (!highUrgency && lastTab != null && (now - lastTab) < TAB_COOLDOWN_MS) {
+        boolean dedupBlocked = (lastFp != null && (now - lastFp) < DEDUP_WINDOW_MS)
+                || (!highUrgency && lastTab != null && (now - lastTab) < TAB_COOLDOWN_MS);
+        if (dedupBlocked) {
+            // Never leave the waiting bar stuck if a completion alert is deduplicated
+            if (!keepServiceAlive && TaskMonitorService.isRunning()) {
+                TaskMonitorService.stopImmediately(context);
+            }
             return;
         }
 
@@ -179,7 +183,7 @@ final class NotificationHelper {
 
         boolean bindToFgs = keepServiceAlive && TaskMonitorService.isRunning();
         Notification notif = buildAlertNotification(
-                context, normTab, displayTitle, displayBody, quickActions, newAlertId, bindToFgs);
+                context, normTab, displayTitle, displayBody, bindToFgs);
 
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (bindToFgs) {
@@ -191,9 +195,9 @@ final class NotificationHelper {
                 nm.notify(newAlertId, notif);
             }
         } else {
-            // No background task remains alive: stop FGS cleanly (removes MONITOR_NOTIFICATION_ID) then post alert
+            // No background task remains alive: synchronously detach FGS notification FIRST, then post alert
             if (TaskMonitorService.isRunning()) {
-                TaskMonitorService.stop(context);
+                TaskMonitorService.stopImmediately(context);
             }
             if (nm != null) {
                 nm.cancel(MONITOR_NOTIFICATION_ID);
@@ -208,8 +212,6 @@ final class NotificationHelper {
             String normTab,
             String displayTitle,
             String displayBody,
-            List<QuickAction> quickActions,
-            int alertId,
             boolean asForegroundService
     ) {
         Intent tapIntent = new Intent(context, MainActivity.class);
@@ -220,7 +222,7 @@ final class NotificationHelper {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
         PendingIntent tapPi = PendingIntent.getActivity(context, tapReqCode, tapIntent, flags);
 
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ALERTS)
+        return new NotificationCompat.Builder(context, CHANNEL_ALERTS)
                 .setSmallIcon(R.drawable.ic_launcher_monochrome)
                 .setContentTitle(displayTitle)
                 .setContentText(displayBody)
@@ -230,26 +232,7 @@ final class NotificationHelper {
                 .setOnlyAlertOnce(false)
                 .setAutoCancel(!asForegroundService)
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-                .setContentIntent(tapPi);
-
-        if (quickActions != null && !quickActions.isEmpty()) {
-            int slotOffset = (alertId == ALERT_NOTIFICATION_ID_A) ? 0 : 10;
-            int count = Math.min(quickActions.size(), 3);
-            for (int i = 0; i < count; i++) {
-                QuickAction act = quickActions.get(i);
-                if (act == null || act.label.isEmpty() || act.actionId.isEmpty()) continue;
-                Intent actIntent = new Intent(context, TaskMonitorService.class);
-                actIntent.setAction(TaskMonitorService.ACTION_APPROVAL_QUICK_CLICK);
-                actIntent.putExtra(TaskMonitorService.EXTRA_FRAME, act.frame);
-                actIntent.putExtra(TaskMonitorService.EXTRA_CARD_ID, act.cardId);
-                actIntent.putExtra(TaskMonitorService.EXTRA_ACTION_ID, act.actionId);
-                actIntent.putExtra(TaskMonitorService.EXTRA_ACTION_LABEL, act.label);
-                int actReqCode = 22000 + slotOffset + i;
-                PendingIntent actPi = PendingIntent.getService(context, actReqCode, actIntent, flags);
-                builder.addAction(0, act.label, actPi);
-            }
-        }
-
-        return builder.build();
+                .setContentIntent(tapPi)
+                .build();
     }
 }

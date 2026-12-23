@@ -203,8 +203,6 @@
 
   var RE_APPROVE_ACTION = /(?:allow|approve|confirm|accept|permit|proceed|run(?:\s+command)?|continue|submit|yes|允许|批准|确认|同意|运行|执行|继续|提交|通过|允許|確認)/i;
   var RE_REJECT_ACTION = /(?:reject|deny|cancel|decline|dismiss|skip|refuse|no|拒绝|取消|跳过|放弃|不批准|不同意|不允许|拒絕|跳過)/i;
-  var RE_SUBMIT_BTN = /^(?:submit|send|confirm|apply|ok|done|提交|确认|确定|完成|發送)$/i;
-  var RE_OTHER_OPTION = /^(?:other|custom|type\s+your\s+own|其他|自定义|自訂)(?:\.{0,3}|\s*[:：]?)$/i;
   var RE_NEEDS_YOU = /(?:needs\s+you|waiting\s+for\s+(?:you|approval|confirmation)|action\s+required|approval\s+required|permission\s+required|requesting\s+permission|等待确认|需要你|待确认|确认申请|请求授权|需要授权|手动确认|等待授權|需要您)/i;
   var RE_RESOLVED_CARD = /(?:已收到你的确认|已批准|已拒绝|已取消|已跳过|confirmed|approved|rejected|denied|cancelled|skipped)/i;
 
@@ -219,8 +217,6 @@
   var cardSeq = 0;
   var activeCardEl = null;
   var activeCardId = '';
-  // actionId -> { label, mode: 'one_step' | 'two_step', container }
-  var activeCardActions = {};
 
   var trackedWaitEl = null;
   var trackedWaitUntilTs = 0;
@@ -252,14 +248,6 @@
     if (!el || !el.closest) return false;
     if (el.closest('[role="dialog"],[role="alertdialog"]')) return false;
     return !!el.closest('nav,header,aside,[role="navigation"],[role="menubar"],[role="banner"],[role="tablist"]');
-  }
-
-  function stripOptionPrefix(s) {
-    return norm(s)
-      .replace(/^\d+\s*[.)、:：]\s*/, '')
-      .replace(/^\(Recommended\)\s*/i, '')
-      .replace(/^（推荐）\s*/, '')
-      .trim();
   }
 
   function isIgnoredButton(el, txt, lbl) {
@@ -347,18 +335,23 @@
         if (cancelBtn && isVisible(cancelBtn) && !isDisabled(cancelBtn)) return true;
       }
 
+      // Never arm a timer lease on plain prose/code inside a finished response
+      var isStatusLike = el.matches('[role="status"],[data-status],button')
+        || !!(el.closest && el.closest('[role="status"],[data-status],[class*="chip" i],[class*="tool" i],[class*="step" i]'));
+      if (!isStatusLike && el.closest && el.closest('pre,code,p,li,blockquote,article')) continue;
+
       if (isTimedChip && !el.__gemOrbitWaitSeen) {
         el.__gemOrbitWaitSeen = true;
         var durMs = parseDurationMs(txt);
         if (durMs > 0) {
           trackedWaitEl = el;
           trackedWaitTailLen = tailLen;
-          trackedWaitUntilTs = now + durMs + 12000;
+          trackedWaitUntilTs = now + durMs + 5000;
           clearTimeout(waitLeaseTimer);
           waitLeaseTimer = setTimeout(function () {
             waitLeaseTimer = 0;
             inspectAntigravity();
-          }, durMs + 12500);
+          }, durMs + 5500);
           return true;
         }
       }
@@ -396,7 +389,20 @@
     return best || (optEl ? optEl.parentElement : null);
   }
 
-  // Primary Layer: Exact production Antigravity data-testid detector (works in both Mc2QKe top & PGmR6b subframe)
+  function buildReadOnlyApprovalPayload(container) {
+    if (container !== activeCardEl) {
+      cardSeq++;
+      activeCardEl = container;
+      activeCardId = 'ag-card-' + cardSeq;
+    }
+    return {
+      cardId: activeCardId,
+      frame: frameRole,
+      prompt: extractPromptText(container)
+    };
+  }
+
+  // Primary Layer: Exact production Antigravity data-testid detector (read-only, zero DOM mutation)
   function detectOfficialApprovalCard() {
     // 1. Active ask-question / permission options (<label data-testid="ask-question-option">)
     var allOpts = document.querySelectorAll('[data-testid="ask-question-option"]');
@@ -412,139 +418,26 @@
     if (activeOpts.length > 0) {
       var card = findEnclosingAskQuestionCard(activeOpts[activeOpts.length - 1]);
       if (card) {
-        // Scope to options belonging to this latest active card
-        var cardOpts = [];
-        var isMultiSelect = false;
-        for (var j = 0; j < activeOpts.length; j++) {
-          if (!card.contains(activeOpts[j])) continue;
-          cardOpts.push(activeOpts[j]);
-          var inp = activeOpts[j].querySelector('input');
-          if (inp && inp.type === 'checkbox') isMultiSelect = true;
-        }
-        var hasMultiQuestionProgress = !!(card.querySelector('[data-testid="ask-question-progress"]')
-            && isVisible(card.querySelector('[data-testid="ask-question-progress"]')));
-
-        if (card !== activeCardEl) {
-          cardSeq++;
-          activeCardEl = card;
-          activeCardId = 'ag-card-' + cardSeq;
-        }
-        activeCardActions = {};
-
-        var actions = [];
-        var allLabelsShort = true;
-        for (var k = 0; k < cardOpts.length; k++) {
-          var oEl = cardOpts[k];
-          var txtNode = oEl.querySelector('[data-testid="ask-question-option-text"]');
-          var rawText = norm(txtNode ? txtNode.textContent : oEl.textContent);
-          var cleanLbl = stripOptionPrefix(rawText);
-          if (!cleanLbl || RE_OTHER_OPTION.test(cleanLbl)) continue;
-          var actId = 'ag-act-' + cardSeq + '-' + actions.length;
-          oEl.setAttribute('data-gemorbit-act-id', actId);
-          activeCardActions[actId] = { label: cleanLbl, mode: 'two_step', container: card };
-          if (cleanLbl.length > 20) allLabelsShort = false;
-          actions.push({ id: actId, label: cleanLbl, kind: RE_REJECT_ACTION.test(cleanLbl) ? 'secondary' : 'primary' });
-        }
-
-        // Also offer Skip button as a 1-step action if <= 2 options and Skip is enabled
-        var skipBtn = card.querySelector('[data-testid="interaction-skip-button"]');
-        if (actions.length >= 1 && actions.length <= 2 && skipBtn && isVisible(skipBtn) && !isDisabled(skipBtn)) {
-          var skipLbl = norm(skipBtn.textContent) || 'Skip';
-          var skipId = 'ag-act-' + cardSeq + '-' + actions.length;
-          skipBtn.setAttribute('data-gemorbit-act-id', skipId);
-          activeCardActions[skipId] = { label: skipLbl, mode: 'one_step', container: card };
-          actions.push({ id: skipId, label: skipLbl, kind: 'secondary' });
-        }
-
-        var canQuickAct = !isMultiSelect
-          && !hasMultiQuestionProgress
-          && actions.length >= 1
-          && actions.length <= 3
-          && allLabelsShort;
-
-        return {
-          cardId: activeCardId,
-          frame: frameRole,
-          prompt: extractPromptText(card),
-          multiSelect: isMultiSelect || hasMultiQuestionProgress,
-          canQuickAct: canQuickAct,
-          actions: canQuickAct ? actions : []
-        };
+        return buildReadOnlyApprovalPayload(card);
       }
     }
 
-    // 2. Direct one-step permission / subagent approval cards without ask-question-option
+    // 2. Direct permission / subagent approval cards without ask-question-option
     var directCards = document.querySelectorAll('[data-testid="inline-permission-card"],[data-testid="agent-needs-you-action-card"]');
     for (var d = directCards.length - 1; d >= 0; d--) {
       var dc = directCards[d];
       if (!isVisible(dc)) continue;
-      var btns = findActionableButtons(dc);
-      if (btns.length === 0) {
-        // Still report needsYou even if no quick-action buttons are eligible
-        if (dc !== activeCardEl) {
-          cardSeq++;
-          activeCardEl = dc;
-          activeCardId = 'ag-card-' + cardSeq;
-        }
-        activeCardActions = {};
-        return {
-          cardId: activeCardId,
-          frame: frameRole,
-          prompt: extractPromptText(dc),
-          multiSelect: false,
-          canQuickAct: false,
-          actions: []
-        };
-      }
-      return buildOneStepApprovalPayload(dc, btns, false, false);
+      return buildReadOnlyApprovalPayload(dc);
     }
 
     // 3. Standalone subagent-approve button
     var subApprove = document.querySelector('[data-testid="subagent-approve"]');
     if (subApprove && isVisible(subApprove) && !isDisabled(subApprove)) {
       var sc = subApprove.closest('[data-testid="inline-permission-slot"],section,article,div') || subApprove.parentElement;
-      return buildOneStepApprovalPayload(sc || subApprove, findActionableButtons(sc || subApprove), false, false);
+      return buildReadOnlyApprovalPayload(sc || subApprove);
     }
 
     return null;
-  }
-
-  function buildOneStepApprovalPayload(container, rawButtons, isMultiSelect, hasTextInput) {
-    if (container !== activeCardEl) {
-      cardSeq++;
-      activeCardEl = container;
-      activeCardId = 'ag-card-' + cardSeq;
-    }
-    activeCardActions = {};
-
-    var actions = [];
-    var allLabelsShort = true;
-    for (var i = 0; i < rawButtons.length; i++) {
-      var btn = rawButtons[i];
-      var rawLbl = norm(btn.textContent) || norm(btn.getAttribute('aria-label'));
-      var cleanLbl = stripOptionPrefix(rawLbl);
-      if (!cleanLbl || RE_OTHER_OPTION.test(cleanLbl)) continue;
-      var actId = 'ag-act-' + cardSeq + '-' + actions.length;
-      btn.setAttribute('data-gemorbit-act-id', actId);
-      activeCardActions[actId] = { label: cleanLbl, mode: 'one_step', container: container };
-      if (cleanLbl.length > 20) allLabelsShort = false;
-      actions.push({ id: actId, label: cleanLbl, kind: RE_REJECT_ACTION.test(cleanLbl) ? 'secondary' : 'primary' });
-    }
-
-    var canQuickAct = !isMultiSelect
-      && !hasTextInput
-      && actions.length >= 1
-      && actions.length <= 3
-      && allLabelsShort;
-
-    return {
-      cardId: activeCardId,
-      frame: frameRole,
-      prompt: extractPromptText(container),
-      multiSelect: !!isMultiSelect,
-      canQuickAct: canQuickAct,
-      actions: canQuickAct ? actions : []
-    };
   }
 
   function findActionableButtons(container) {
@@ -585,9 +478,7 @@
         if (RE_REJECT_ACTION.test(dt)) hasNeg = true;
       }
       if ((hasPos && hasNeg) || (hasPos && RE_NEEDS_YOU.test(dlgText))) {
-        var hasTextIn = !!dlg.querySelector('input[type="text"],textarea');
-        var isMulti = dlg.querySelectorAll('input[type="checkbox"],[role="checkbox"]').length >= 2;
-        return buildOneStepApprovalPayload(dlg, dlgBtns, isMulti, hasTextIn);
+        return buildReadOnlyApprovalPayload(dlg);
       }
     }
 
@@ -620,9 +511,7 @@
           }
           var cardText = norm(container.textContent);
           if (posCount >= 1 && negCount >= 1 && !RE_RESOLVED_CARD.test(cardText)) {
-            var isMultiSel = container.querySelectorAll('input[type="checkbox"],[role="checkbox"]').length >= 2;
-            var hasReqInput = !!container.querySelector('input[type="text"][required],textarea[required]');
-            return buildOneStepApprovalPayload(container, cBtns, isMultiSel, hasReqInput);
+            return buildReadOnlyApprovalPayload(container);
           }
           break;
         }
@@ -651,7 +540,7 @@
 
     // 2. Check official Stop buttons first, then general Stop buttons & Remote Control badges
     var officialStop = document.querySelector('[data-testid="chat-composer-stop"],[data-testid="agent-session-stop"]');
-    if (officialStop && isVisible(officialStop)) {
+    if (officialStop && isVisible(officialStop) && !isDisabled(officialStop)) {
       running = true;
     }
 
@@ -690,10 +579,7 @@
         approval = {
           cardId: 'ag-semantic',
           frame: frameRole,
-          prompt: t,
-          multiSelect: false,
-          canQuickAct: false,
-          actions: []
+          prompt: t
         };
       }
       if (!running && RE_RUNNING_TXT.test(t) && isNearConversationTail(el)) {
@@ -707,7 +593,6 @@
     if (!needsYou) {
       activeCardEl = null;
       activeCardId = '';
-      activeCardActions = {};
     }
 
     // 4. Detect active timer / scheduled waiting state (never stuck on history)
@@ -728,7 +613,7 @@
       wait: waiting,
       ny: needsYou,
       tr: transportActive,
-      ap: approval ? (approval.cardId + '|' + approval.prompt + '|' + approval.actions.map(function (a) { return a.id + ':' + a.label; }).join(',')) : ''
+      ap: approval ? (approval.cardId + '|' + approval.prompt) : ''
     });
 
     if (sig !== lastStateSig) {
@@ -755,20 +640,25 @@
     }, 550);
   }
 
-  // ---- Signal 3: 0ms Send-Intent Capture (prevents race when swiping home right after sending)
+  // ---- Signal 3: 0ms Send / Approval-Continue Intent Capture
   var lastSendIntentTs = 0;
   function emitSendIntent() {
     var now = Date.now();
     if (now - lastSendIntentTs < 600) return;
     lastSendIntentTs = now;
     post({ type: 'send_intent', tab: 'antigravity', frame: frameRole, ts: now });
-    setTimeout(inspectAntigravity, 250);
-    setTimeout(inspectAntigravity, 800);
+    setTimeout(inspectAntigravity, 180);
+    setTimeout(inspectAntigravity, 600);
+    setTimeout(inspectAntigravity, 1400);
   }
 
   function isSendControl(target) {
     if (!target || !target.closest) return false;
-    var wrap = target.closest('[data-testid="chat-composer-send-wrapper"],[data-testid="chat-composer-split-send"],button[aria-label*="Send" i],button[aria-label*="发送"],button[aria-label*="傳送"]');
+    var wrap = target.closest(
+      '[data-testid="chat-composer-send-wrapper"],[data-testid="chat-composer-split-send"],'
+      + '[data-testid="interaction-continue-button"],[data-testid="interaction-skip-button"],[data-testid="subagent-approve"],'
+      + 'button[aria-label*="Send" i],button[aria-label*="发送"],button[aria-label*="傳送"]'
+    );
     if (!wrap) return false;
     var btn = wrap.matches('button') ? wrap : wrap.querySelector('button');
     if (btn && isDisabled(btn)) return false;
@@ -781,123 +671,6 @@
     var val = ed.tagName === 'TEXTAREA' ? (ed.value || '') : (ed.textContent || '');
     if (val.trim().length > 0) return true;
     return !!document.querySelector('[data-testid="chat-composer-attachment"]');
-  }
-
-  // ---- Bidirectional Quick-Action Click Handler (1-step & 2-step with readiness retry)
-  function findElementByActId(actId) {
-    if (!actId || !/^ag-act-\d+-\d+$/.test(actId)) return null;
-    return document.querySelector('[data-gemorbit-act-id="' + actId + '"]');
-  }
-
-  function submitTwoStepWithRetry(container, cardId, actionId, label, attempt) {
-    var submitBtn = (container && container.isConnected)
-      ? container.querySelector('[data-testid="interaction-continue-button"]')
-      : document.querySelector('[data-testid="interaction-continue-button"]');
-
-    if (submitBtn && submitBtn.isConnected && isVisible(submitBtn) && !isDisabled(submitBtn)) {
-      try {
-        submitBtn.click();
-        post({
-          type: 'click_action_result',
-          tab: 'antigravity',
-          frame: frameRole,
-          ok: true,
-          cardId: cardId,
-          actionId: actionId,
-          label: label
-        });
-        setTimeout(inspectAntigravity, 260);
-      } catch (e) {
-        post({ type: 'click_action_result', tab: 'antigravity', frame: frameRole, ok: false, cardId: cardId, actionId: actionId, label: label });
-      }
-      return;
-    }
-
-    // If the card already disappeared (auto-submitted on click), treat as success
-    if (container && !container.isConnected) {
-      post({ type: 'click_action_result', tab: 'antigravity', frame: frameRole, ok: true, cardId: cardId, actionId: actionId, label: label });
-      setTimeout(inspectAntigravity, 200);
-      return;
-    }
-
-    if (attempt < 8) {
-      setTimeout(function () {
-        submitTwoStepWithRetry(container, cardId, actionId, label, attempt + 1);
-      }, 80);
-    } else {
-      post({ type: 'click_action_result', tab: 'antigravity', frame: frameRole, ok: false, cardId: cardId, actionId: actionId, label: label });
-    }
-  }
-
-  function handleQuickClick(msg) {
-    var cardId = msg.cardId || '';
-    var actionId = msg.actionId || '';
-    var meta = activeCardActions[actionId];
-    var el = findElementByActId(actionId);
-    if (!el || !el.isConnected || !isVisible(el) || isDisabled(el)) {
-      post({
-        type: 'click_action_result',
-        tab: 'antigravity',
-        frame: frameRole,
-        ok: false,
-        cardId: cardId,
-        actionId: actionId,
-        label: meta ? meta.label : ''
-      });
-      return;
-    }
-
-    var label = meta ? meta.label : stripOptionPrefix(el.textContent || el.getAttribute('aria-label') || '');
-    var mode = meta ? meta.mode : (el.getAttribute('data-testid') === 'ask-question-option' ? 'two_step' : 'one_step');
-    var container = (meta && meta.container) ? meta.container : activeCardEl;
-
-    try {
-      el.click();
-      if (mode === 'two_step') {
-        setTimeout(function () {
-          submitTwoStepWithRetry(container, cardId, actionId, label, 0);
-        }, 80);
-      } else {
-        post({
-          type: 'click_action_result',
-          tab: 'antigravity',
-          frame: frameRole,
-          ok: true,
-          cardId: cardId,
-          actionId: actionId,
-          label: label
-        });
-        setTimeout(inspectAntigravity, 260);
-      }
-    } catch (e) {
-      post({
-        type: 'click_action_result',
-        tab: 'antigravity',
-        frame: frameRole,
-        ok: false,
-        cardId: cardId,
-        actionId: actionId,
-        label: label
-      });
-    }
-  }
-
-  var bridgeRegistered = false;
-  function registerBridgeListener() {
-    var b = window.gemOrbitBridge;
-    if (!b || bridgeRegistered) return;
-    bridgeRegistered = true;
-    try {
-      b.onmessage = function (ev) {
-        try {
-          var m = JSON.parse(ev.data);
-          if (m && m.type === 'click_action') {
-            handleQuickClick(m);
-          }
-        } catch (e) {}
-      };
-    } catch (e) {}
-    post({ type: 'bridge_hello', tab: 'antigravity', frame: frameRole });
   }
 
   // Report Angular SPA route changes from top frame so MainActivity tracks current URL
@@ -935,7 +708,6 @@
   }
 
   function start() {
-    registerBridgeListener();
     reportUrl();
     inspectAntigravity();
     document.addEventListener('visibilitychange', inspectAntigravity);
@@ -962,7 +734,6 @@
     }
   }
 
-  registerBridgeListener();
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();
 })();

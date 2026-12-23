@@ -88,7 +88,7 @@
 
   var lastRunning = false;
   var lastNeedsYou = false;
-  var doneDebounceTimer = 0;
+  var lastSnippet = '';
   var scanTimer = 0;
 
   function isVisible(el) {
@@ -155,48 +155,19 @@
       }
     }
 
-    if (running !== lastRunning || needsYou !== lastNeedsYou) {
-      var prevRunning = lastRunning;
-      var prevNeedsYou = lastNeedsYou;
+    if (running !== lastRunning || needsYou !== lastNeedsYou || (needsYou && snippet !== lastSnippet)) {
       lastRunning = running;
       lastNeedsYou = needsYou;
+      lastSnippet = needsYou ? snippet : '';
 
       post({
         type: 'tab_state',
         tab: 'gemini',
         running: running,
         needsYou: needsYou,
+        snippet: lastSnippet,
         remoteControl: false
       });
-
-      if (running) {
-        clearTimeout(doneDebounceTimer);
-        doneDebounceTimer = 0;
-      }
-
-      if (isBackgrounded()) {
-        if (needsYou && !prevNeedsYou) {
-          post({
-            type: 'dom_alert',
-            tab: 'gemini',
-            kind: 'needs_you',
-            body: snippet
-          });
-        } else if (prevRunning && !running && !needsYou) {
-          clearTimeout(doneDebounceTimer);
-          doneDebounceTimer = setTimeout(function () {
-            doneDebounceTimer = 0;
-            if (!lastRunning && !lastNeedsYou && isBackgrounded()) {
-              post({
-                type: 'dom_alert',
-                tab: 'gemini',
-                kind: 'done',
-                body: ''
-              });
-            }
-          }, 2000);
-        }
-      }
     }
   }
 
@@ -205,7 +176,7 @@
     scanTimer = setTimeout(function () {
       scanTimer = 0;
       inspectGemini();
-    }, 1000);
+    }, 550);
   }
 
   // ---- 0ms Send-Intent Capture (prevents race when swiping home right after tapping Send)
@@ -215,8 +186,9 @@
     if (now - lastSendIntentTs < 600) return;
     lastSendIntentTs = now;
     post({ type: 'send_intent', tab: 'gemini', ts: now });
-    setTimeout(inspectGemini, 250);
-    setTimeout(inspectGemini, 800);
+    setTimeout(inspectGemini, 180);
+    setTimeout(inspectGemini, 600);
+    setTimeout(inspectGemini, 1400);
   }
 
   function isGeminiSendControl(target) {

@@ -60,8 +60,8 @@ def main():
     # 1. Gradle identity & version
     gradle = read_text("app/build.gradle")
     check('applicationId "com.blaze.geminiftl.pro"' in gradle, "applicationId preserved as com.blaze.geminiftl.pro")
-    check("versionCode 20003" in gradle, "versionCode bumped to 20003")
-    check('versionName "2.0.3"' in gradle, 'versionName bumped to "2.0.3"')
+    check("versionCode 20004" in gradle, "versionCode bumped to 20004")
+    check('versionName "2.0.4"' in gradle, 'versionName bumped to "2.0.4"')
     check("signingConfigs.ci" in gradle, "fixed CI signingConfig preserved")
 
     # 2. Rebranding check
@@ -192,8 +192,8 @@ def main():
     check("antigravity.static.usercontent.goog" in notify_js and "ancestorOrigins" in notify_js,
           "notify_bridge.js allows verified antigravity.static.usercontent.goog subframe")
     check("notify_bridge.js uses zero setInterval polling" if False else "setInterval" not in notify_js, "notify_bridge.js uses zero setInterval polling")
-    check("send_intent" in notify_js and "e.isComposing" in notify_js,
-          "notify_bridge.js captures 0ms send_intent with IME composition guard")
+    check("send_intent" in notify_js and "e.isComposing" in notify_js and "dom_alert" not in notify_js,
+          "notify_bridge.js captures 0ms send_intent with IME guard and delegates done adjudication to MainActivity")
 
     ag_js = strip_comments(read_text("app/src/main/assets/antigravity_state.js"))
     check("WrappedWebSocket.prototype = OrigWebSocket.prototype" in ag_js
@@ -205,17 +205,19 @@ def main():
           "antigravity_state.js supports verified antigravity.static.usercontent.goog subframe")
     check("setInterval" not in ag_js, "antigravity_state.js uses zero setInterval polling")
     check("ask-question-option" in ag_js and "interaction-continue-button" in ag_js and "battle-winner-survey" in ag_js,
-          "antigravity_state.js matches production ask-question-option & two-step interaction-continue-button")
-    check("send_intent" in ag_js and "e.isComposing" in ag_js and "submitTwoStepWithRetry" in ag_js,
-          "antigravity_state.js supports 0ms send_intent & two-step readiness retry")
-    check("SEND_PENDING_GRACE_MS" in main_code and "sendPendingTimeoutRunnable" in main_code,
-          "MainActivity implements send-pending grace window with auto-disarm timeout")
+          "antigravity_state.js matches production ask-question-option & interaction-continue-button")
+    check("send_intent" in ag_js and "e.isComposing" in ag_js and "handleQuickClick" not in ag_js,
+          "antigravity_state.js supports 0ms send_intent and stays strictly read-only without quick-click DOM injection")
+    check("SEND_PENDING_GRACE_MS" in main_code and "sendPendingTimeoutRunnable" in main_code
+          and "geminiDoneDebounceRunnable" in main_code and "isAntigravitySessionLive" in main_code,
+          "MainActivity implements unified Gemini/AGY done adjudication, session/work split & send-pending grace")
 
     notif_java = strip_comments(read_text("app/src/main/java/com/blaze/geminiftl/NotificationHelper.java"))
-    check("FOREGROUND_SERVICE_IMMEDIATE" in notif_java and "ALERT_NOTIFICATION_ID_B" in notif_java,
-          "NotificationHelper enforces single-slot replacement & Android 15 immediate high-priority alerts")
-    check("ACTION_APPROVAL_QUICK_CLICK" in notif_java and "PendingIntent.getService(" in notif_java,
-          "NotificationHelper wires isolated PendingIntent.getService quick actions")
+    check("FOREGROUND_SERVICE_IMMEDIATE" in notif_java and "ALERT_NOTIFICATION_ID_B" in notif_java
+          and "stopImmediately(" in notif_java and "resetAllAlerts(" in notif_java,
+          "NotificationHelper enforces single-slot replacement, synchronous FGS stop & alert dedup reset")
+    check("ACTION_APPROVAL_QUICK_CLICK" not in notif_java and "ACTION_APPROVAL_QUICK_CLICK" not in svc_code,
+          "Quick-action notification buttons cleanly removed from NotificationHelper & TaskMonitorService")
 
     code_js = strip_comments(read_text("app/src/main/assets/code_blocks.js"))
     check("const LINES = 6;" in code_js and "flex-wrap:wrap!important" in code_js and "isCollapsedOrHidden" in code_js,

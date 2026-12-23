@@ -72,7 +72,6 @@ import androidx.webkit.URLUtilCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
@@ -163,8 +162,6 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private boolean agTransportActive = false;
     private long agIdleSinceMs = 0L;
 
-    private androidx.webkit.JavaScriptReplyProxy agTopProxy = null;
-    private androidx.webkit.JavaScriptReplyProxy agSubProxy = null;
     private AgApprovalInfo agTopApproval = null;
     private AgApprovalInfo agSubApproval = null;
     private AgApprovalInfo agApproval = null;
@@ -174,16 +171,11 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         final String cardId;
         final String frame;
         final String prompt;
-        final boolean canQuickAct;
-        final java.util.List<NotificationHelper.QuickAction> actions;
 
-        AgApprovalInfo(String cardId, String frame, String prompt, boolean canQuickAct,
-                       java.util.List<NotificationHelper.QuickAction> actions) {
+        AgApprovalInfo(String cardId, String frame, String prompt) {
             this.cardId = cardId;
             this.frame = frame;
             this.prompt = prompt;
-            this.canQuickAct = canQuickAct;
-            this.actions = actions;
         }
 
         String key() {
@@ -228,16 +220,34 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         if (loadingProgress != null) loadingProgress.setVisibility(View.GONE);
     };
     private final Runnable agIdleReclaimRunnable = () -> {
-        if (agState == AntigravityState.BACKGROUND_IDLE && !isAntigravityBusy()) {
+        if (agState == AntigravityState.BACKGROUND_IDLE && !isAntigravitySessionLive()) {
             Log.i(TAG, "[idleReclaim] Antigravity idle timeout reached; reclaiming memory");
             reclaimAntigravityWebView(false);
         }
     };
+    private final Runnable geminiDoneDebounceRunnable = () -> {
+        if (!bgAlertsEnabled || isForeground) return;
+        if (geminiRunning || geminiNeedsYou) return;
+        geminiSendPendingUntilMs = 0L;
+        boolean otherTabBusy = hasAnyActiveBackgroundTask();
+        NotificationHelper.postTaskAlert(
+                this,
+                NotificationHelper.TAB_GEMINI,
+                "dom:done",
+                "",
+                "",
+                false,
+                otherTabBusy
+        );
+        if (!otherTabBusy) {
+            finalizeBackgroundMonitorIfIdle();
+        }
+    };
     private final Runnable agDoneDebounceRunnable = () -> {
-        if (!bgAlertsEnabled) return;
+        if (!bgAlertsEnabled || isForeground) return;
         if (agRunning || agWaiting || agNeedsYou) return;
-        if (isForeground && activeTab == TAB_ANTIGRAVITY) return;
-        boolean otherTabBusy = !isForeground && (geminiRunning || geminiNeedsYou);
+        agSendPendingUntilMs = 0L;
+        boolean otherTabBusy = hasAnyActiveBackgroundTask();
         NotificationHelper.postTaskAlert(
                 this,
                 NotificationHelper.TAB_ANTIGRAVITY,
@@ -245,9 +255,11 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                 "",
                 "",
                 false,
-                null,
                 otherTabBusy
         );
+        if (!otherTabBusy) {
+            finalizeBackgroundMonitorIfIdle();
+        }
     };
     private final Runnable sendPendingTimeoutRunnable = () -> {
         long now = android.os.SystemClock.elapsedRealtime();
@@ -260,15 +272,12 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         if (isForeground) return;
         if (!hasAnyActiveBackgroundTask()) {
             Log.i(TAG, "[sendPendingTimeout] No active task observed after send grace; stopping monitor");
-            backgroundMonitorArmed = false;
-            TaskMonitorService.stop(this);
-            if (chatWebView != null) chatWebView.onPause();
-            if (antigravityWebView != null) antigravityWebView.onPause();
+            finalizeBackgroundMonitorIfIdle();
         } else {
             if (chatWebView != null && !(geminiRunning || geminiNeedsYou || isGeminiSendPending())) {
                 chatWebView.onPause();
             }
-            if (antigravityWebView != null && !isAntigravityBusy()) {
+            if (antigravityWebView != null && !isAntigravityWorkActive()) {
                 antigravityWebView.onPause();
             }
         }
@@ -396,17 +405,33 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                 && android.os.SystemClock.elapsedRealtime() < agSendPendingUntilMs;
     }
 
-    private boolean isAntigravityBusy() {
+    /**
+     * Live session check (includes idle /remote WebRTC transport) used ONLY for in-app tab switching
+     * and memory reclamation so switching to Gemini does not disconnect an open Remote Control session.
+     */
+    private boolean isAntigravitySessionLive() {
         return agRemoteControl || agRunning || agWaiting || agNeedsYou || agTransportActive || isAgSendPending();
     }
 
+    /**
+     * Genuine active task check (excludes idle /remote WebRTC transport) used for background FGS monitoring.
+     */
     private boolean isAntigravityWorkActive() {
-        return agRunning || agWaiting || agNeedsYou;
+        return agRunning || agWaiting || agNeedsYou || isAgSendPending();
     }
 
     private boolean hasAnyActiveBackgroundTask() {
         return geminiRunning || geminiNeedsYou || isGeminiSendPending()
-                || (antigravityWebView != null && isAntigravityBusy());
+                || (antigravityWebView != null && isAntigravityWorkActive());
+    }
+
+    private void finalizeBackgroundMonitorIfIdle() {
+        if (isForeground || hasAnyActiveBackgroundTask()) return;
+        backgroundMonitorArmed = false;
+        barHandler.removeCallbacks(sendPendingTimeoutRunnable);
+        TaskMonitorService.stopImmediately(this);
+        if (chatWebView != null) chatWebView.onPause();
+        if (antigravityWebView != null) antigravityWebView.onPause();
     }
 
     private void configureWebView(WebView wv, final int tab) {
@@ -525,7 +550,6 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                         agSubNeedsYou = false;
                         agSubTransportActive = false;
                         agSubApproval = null;
-                        agSubProxy = null;
                         mergeAntigravityState();
                         if (isResumableAntigravityUrl(url)) {
                             lastAntigravityUrl = url;
@@ -653,11 +677,9 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             WebViewCompat.addWebMessageListener(wv, BRIDGE_JS_OBJECT, bridgeOrigins,
                     (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
                         if (isMainFrame) {
-                            if (tab == TAB_ANTIGRAVITY) agTopProxy = replyProxy;
                             onBridgeMessage(message.getData(), true);
                         } else if (tab == TAB_ANTIGRAVITY
                                 && ANTIGRAVITY_SUBFRAME_ORIGIN.equals(originKey(String.valueOf(sourceOrigin)))) {
-                            agSubProxy = replyProxy;
                             onBridgeMessage(message.getData(), false);
                         }
                     });
@@ -785,7 +807,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
 
     private void updateAntigravityBackgroundState() {
         if (antigravityWebView == null || activeTab == TAB_ANTIGRAVITY) return;
-        if (isAntigravityBusy()) {
+        if (isAntigravitySessionLive()) {
             barHandler.removeCallbacks(agIdleReclaimRunnable);
             agState = AntigravityState.BACKGROUND_ACTIVE;
             agIdleSinceMs = 0L;
@@ -869,8 +891,6 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         agTopApproval = null;
         agSubApproval = null;
         agApproval = null;
-        agTopProxy = null;
-        agSubProxy = null;
         agSendPendingUntilMs = 0L;
         lastNotifiedApprovalKey = "";
         barHandler.removeCallbacks(agDoneDebounceRunnable);
@@ -952,22 +972,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         String cardId = obj.optString("cardId", "");
         String frame = obj.optString("frame", isMainFrame ? "top" : "sub");
         String prompt = obj.optString("prompt", "");
-        boolean canQuickAct = obj.optBoolean("canQuickAct", false);
-        ArrayList<NotificationHelper.QuickAction> list = new ArrayList<>();
-        JSONArray arr = obj.optJSONArray("actions");
-        if (canQuickAct && arr != null) {
-            int n = Math.min(arr.length(), 3);
-            for (int i = 0; i < n; i++) {
-                JSONObject item = arr.optJSONObject(i);
-                if (item == null) continue;
-                String id = item.optString("id", "");
-                String label = item.optString("label", "");
-                if (!id.isEmpty() && !label.isEmpty()) {
-                    list.add(new NotificationHelper.QuickAction(frame, cardId, id, label));
-                }
-            }
-        }
-        return new AgApprovalInfo(cardId, frame, prompt, canQuickAct && !list.isEmpty(), list);
+        return new AgApprovalInfo(cardId, frame, prompt);
     }
 
     private void onBridgeMessage(String raw, boolean isMainFrame) {
@@ -977,17 +982,16 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             String type = obj.optString("type");
             String tab = obj.optString("tab");
 
-            if ("bridge_hello".equals(type)) {
-                return;
-            }
-
             if ("send_intent".equals(type)) {
                 long until = android.os.SystemClock.elapsedRealtime() + SEND_PENDING_GRACE_MS;
                 runOnUiThread(() -> {
+                    NotificationHelper.resetTabAlerts(tab);
                     if (NotificationHelper.TAB_ANTIGRAVITY.equals(tab)) {
                         agSendPendingUntilMs = until;
+                        barHandler.removeCallbacks(agDoneDebounceRunnable);
                     } else if (NotificationHelper.TAB_GEMINI.equals(tab)) {
                         geminiSendPendingUntilMs = until;
+                        barHandler.removeCallbacks(geminiDoneDebounceRunnable);
                     }
                 });
                 return;
@@ -1011,34 +1015,11 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                 return;
             }
 
-            if ("click_action_result".equals(type) && NotificationHelper.TAB_ANTIGRAVITY.equals(tab)) {
-                boolean ok = obj.optBoolean("ok", false);
-                runOnUiThread(() -> {
-                    if (isForeground) return;
-                    if (ok) {
-                        if (TaskMonitorService.isRunning()) {
-                            TaskMonitorService.switchToSlimMonitor(this, null);
-                        }
-                    } else if (bgAlertsEnabled) {
-                        NotificationHelper.postTaskAlert(
-                                this,
-                                NotificationHelper.TAB_ANTIGRAVITY,
-                                "quick_click_fallback",
-                                getString(R.string.alert_ag_needs_you_title),
-                                getString(R.string.alert_quick_action_fallback),
-                                true,
-                                null,
-                                hasAnyActiveBackgroundTask()
-                        );
-                    }
-                });
-                return;
-            }
-
             if ("tab_state".equals(type)) {
                 runOnUiThread(() -> {
                     if (NotificationHelper.TAB_ANTIGRAVITY.equals(tab)) {
                         boolean prevRunning = agRunning;
+                        boolean prevWaiting = agWaiting;
                         boolean prevNeedsYou = agNeedsYou;
 
                         boolean rc = obj.optBoolean("remoteControl", false);
@@ -1070,13 +1051,17 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                         if (activeTab == TAB_GEMINI && antigravityWebView != null) {
                             updateAntigravityBackgroundState();
                         }
-                        handleAntigravityStateTransitions(prevRunning, prevNeedsYou);
+                        handleAntigravityStateTransitions(prevRunning, prevWaiting, prevNeedsYou);
                     } else if (NotificationHelper.TAB_GEMINI.equals(tab)) {
+                        boolean prevRunning = geminiRunning;
+                        boolean prevNeedsYou = geminiNeedsYou;
                         geminiRunning = obj.optBoolean("running", false);
                         geminiNeedsYou = obj.optBoolean("needsYou", false);
+                        String snippet = obj.optString("snippet", "");
                         if (geminiRunning || geminiNeedsYou) {
                             geminiSendPendingUntilMs = 0L;
                         }
+                        handleGeminiStateTransitions(prevRunning, prevNeedsYou, snippet);
                     }
                     updateSwitcherBadge();
                 });
@@ -1094,13 +1079,10 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                 String tag = obj.optString("tag", "web");
                 runOnUiThread(() -> {
                     boolean isAg = NotificationHelper.TAB_ANTIGRAVITY.equals(tab);
-                    java.util.List<NotificationHelper.QuickAction> actions =
-                            (isAg && agNeedsYou && agApproval != null && agApproval.canQuickAct)
-                                    ? agApproval.actions : null;
                     boolean keepAlive = !isForeground && (isAg
                             ? (agNeedsYou || agRunning || agWaiting || geminiRunning || geminiNeedsYou)
                             : (geminiNeedsYou || (antigravityWebView != null && isAntigravityWorkActive())));
-                    NotificationHelper.postTaskAlert(this, tab, "web:" + tag, title, body, true, actions, keepAlive);
+                    NotificationHelper.postTaskAlert(this, tab, "web:" + tag, title, body, true, keepAlive);
                 });
                 return;
             }
@@ -1115,7 +1097,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                     boolean keepAlive = !isForeground && (highUrgency || (isAg
                             ? (geminiRunning || geminiNeedsYou)
                             : (antigravityWebView != null && isAntigravityWorkActive())));
-                    NotificationHelper.postTaskAlert(this, tab, "dom:" + kind, "", body, highUrgency, null, keepAlive);
+                    NotificationHelper.postTaskAlert(this, tab, "dom:" + kind, "", body, highUrgency, keepAlive);
                 });
             }
         } catch (Exception e) {
@@ -1123,7 +1105,35 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         }
     }
 
-    private void handleAntigravityStateTransitions(boolean prevRunning, boolean prevNeedsYou) {
+    private void handleGeminiStateTransitions(boolean prevRunning, boolean prevNeedsYou, String snippet) {
+        if (geminiRunning || geminiNeedsYou) {
+            barHandler.removeCallbacks(geminiDoneDebounceRunnable);
+        }
+
+        boolean geminiBackgrounded = !isForeground || activeTab != TAB_GEMINI;
+        if (!bgAlertsEnabled || !geminiBackgrounded) return;
+
+        if (geminiNeedsYou && !prevNeedsYou) {
+            NotificationHelper.postTaskAlert(
+                    this,
+                    NotificationHelper.TAB_GEMINI,
+                    "dom:needs_you",
+                    "",
+                    snippet,
+                    true,
+                    !isForeground
+            );
+        } else if (prevNeedsYou && geminiRunning) {
+            if (!isForeground && TaskMonitorService.isRunning()) {
+                TaskMonitorService.switchToSlimMonitor(this, null);
+            }
+        } else if ((prevRunning || prevNeedsYou) && !geminiRunning && !geminiNeedsYou && !isForeground) {
+            barHandler.removeCallbacks(geminiDoneDebounceRunnable);
+            barHandler.postDelayed(geminiDoneDebounceRunnable, 2500L);
+        }
+    }
+
+    private void handleAntigravityStateTransitions(boolean prevRunning, boolean prevWaiting, boolean prevNeedsYou) {
         if (agRunning || agWaiting || agNeedsYou) {
             barHandler.removeCallbacks(agDoneDebounceRunnable);
         }
@@ -1141,11 +1151,6 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                 String body = (agApproval != null && !agApproval.prompt.isEmpty())
                         ? agApproval.prompt
                         : getString(R.string.alert_tap_to_open);
-                if (agApproval != null && !agApproval.canQuickAct && !agApproval.prompt.isEmpty()) {
-                    body = agApproval.prompt + "\n" + getString(R.string.alert_open_ag_to_handle);
-                }
-                java.util.List<NotificationHelper.QuickAction> actions =
-                        (agApproval != null && agApproval.canQuickAct) ? agApproval.actions : null;
                 NotificationHelper.postTaskAlert(
                         this,
                         NotificationHelper.TAB_ANTIGRAVITY,
@@ -1153,7 +1158,6 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                         getString(R.string.alert_ag_needs_you_title),
                         body,
                         true,
-                        actions,
                         !isForeground
                 );
             }
@@ -1162,9 +1166,9 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             if (!isForeground && TaskMonitorService.isRunning()) {
                 TaskMonitorService.switchToSlimMonitor(this, null);
             }
-        } else if (prevRunning && !agRunning && !agWaiting) {
+        } else if ((prevRunning || prevWaiting || prevNeedsYou) && !agRunning && !agWaiting && !agNeedsYou && !isForeground) {
             barHandler.removeCallbacks(agDoneDebounceRunnable);
-            barHandler.postDelayed(agDoneDebounceRunnable, 4000L);
+            barHandler.postDelayed(agDoneDebounceRunnable, 3500L);
         }
     }
 
@@ -1431,13 +1435,17 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         super.onStart();
         isForeground = true;
         backgroundMonitorArmed = false;
+        barHandler.removeCallbacks(geminiDoneDebounceRunnable);
+        barHandler.removeCallbacks(agDoneDebounceRunnable);
         barHandler.removeCallbacks(sendPendingTimeoutRunnable);
-        TaskMonitorService.stop(this);
+        TaskMonitorService.stopImmediately(this);
         NotificationHelper.cancelAllAlerts(this);
+        NotificationHelper.resetAllAlerts();
 
         WebView active = activeWebView();
         if (active != null) {
             active.onResume();
+            syncWebViewBgFlag(active, false);
             if (loadingProgress != null && loadingProgress.getVisibility() == View.VISIBLE
                     && (active.getProgress() >= 96 || mainFrameError)) {
                 barHandler.removeCallbacks(progressTimeout);
@@ -1480,13 +1488,16 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         barSampling = false;
         if (chatCookieManager != null) chatCookieManager.flush();
 
+        syncWebViewBgFlag(chatWebView, true);
+        syncWebViewBgFlag(antigravityWebView, true);
+
         boolean keepMonitoring = backgroundMonitorArmed && (TaskMonitorService.isRunning() || TaskMonitorService.hasActiveVpn(this));
         if (keepMonitoring) {
             // Keep active WebView(s) alive for passive WebSocket/SSE & DOM notifications; pause idle ones
             if (chatWebView != null && !(geminiRunning || geminiNeedsYou || isGeminiSendPending())) {
                 chatWebView.onPause();
             }
-            if (antigravityWebView != null && !isAntigravityBusy()) {
+            if (antigravityWebView != null && !isAntigravityWorkActive()) {
                 antigravityWebView.onPause();
             }
             if (isGeminiSendPending() || isAgSendPending()) {
@@ -1496,7 +1507,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         } else {
             barHandler.removeCallbacks(sendPendingTimeoutRunnable);
             backgroundMonitorArmed = false;
-            TaskMonitorService.stop(this);
+            TaskMonitorService.stopImmediately(this);
             if (chatWebView != null) chatWebView.onPause();
             if (antigravityWebView != null) antigravityWebView.onPause();
         }
@@ -1519,77 +1530,12 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     }
 
     @Override
-    public void onNotificationQuickAction(String frame, String cardId, String actionId, String label) {
-        if (antigravityWebView == null || actionId == null || actionId.isEmpty()) {
-            if (!isForeground && bgAlertsEnabled) {
-                NotificationHelper.postTaskAlert(
-                        this,
-                        NotificationHelper.TAB_ANTIGRAVITY,
-                        "quick_click_missing",
-                        getString(R.string.alert_ag_needs_you_title),
-                        getString(R.string.alert_quick_action_fallback),
-                        true,
-                        null,
-                        hasAnyActiveBackgroundTask()
-                );
-            }
-            return;
-        }
-        // Ensure AGY WebView is awake so JS processes the click immediately in background
-        antigravityWebView.onResume();
-        androidx.webkit.JavaScriptReplyProxy proxy = "sub".equals(frame) ? agSubProxy : agTopProxy;
-        if (proxy == null) proxy = "sub".equals(frame) ? agTopProxy : agSubProxy;
-        if (proxy == null) {
-            if (!isForeground && bgAlertsEnabled) {
-                NotificationHelper.postTaskAlert(
-                        this,
-                        NotificationHelper.TAB_ANTIGRAVITY,
-                        "quick_click_noproxy",
-                        getString(R.string.alert_ag_needs_you_title),
-                        getString(R.string.alert_quick_action_fallback),
-                        true,
-                        null,
-                        hasAnyActiveBackgroundTask()
-                );
-            }
-            return;
-        }
-        try {
-            JSONObject cmd = new JSONObject();
-            cmd.put("type", "click_action");
-            cmd.put("cardId", cardId == null ? "" : cardId);
-            cmd.put("actionId", actionId);
-            proxy.postMessage(cmd.toString());
-            if (!isForeground && TaskMonitorService.isRunning()) {
-                String statusTitle = (label != null && !label.isEmpty())
-                        ? getString(R.string.notif_monitor_confirmed_fmt, label)
-                        : getString(R.string.notif_monitor_confirming);
-                TaskMonitorService.switchToSlimMonitor(this, statusTitle);
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "[onNotificationQuickAction]", e);
-            if (!isForeground && bgAlertsEnabled) {
-                NotificationHelper.postTaskAlert(
-                        this,
-                        NotificationHelper.TAB_ANTIGRAVITY,
-                        "quick_click_err",
-                        getString(R.string.alert_ag_needs_you_title),
-                        getString(R.string.alert_quick_action_fallback),
-                        true,
-                        null,
-                        hasAnyActiveBackgroundTask()
-                );
-            }
-        }
-    }
-
-    @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         // Strictly reclaim ONLY BACKGROUND_IDLE Antigravity instances under genuine memory pressure.
         // Never reclaim on TRIM_MEMORY_UI_HIDDEN (20) so brief app switches do not force cold-reloading ~18MB JS.
         // Note: TRIM_MEMORY_RUNNING_CRITICAL=15 < TRIM_MEMORY_UI_HIDDEN=20 < TRIM_MEMORY_COMPLETE=80.
-        if (agState == AntigravityState.BACKGROUND_IDLE && !isAntigravityBusy()) {
+        if (agState == AntigravityState.BACKGROUND_IDLE && !isAntigravitySessionLive()) {
             long idleElapsed = agIdleSinceMs > 0L
                     ? (android.os.SystemClock.elapsedRealtime() - agIdleSinceMs) : 0L;
             boolean critical = (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
@@ -1610,6 +1556,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         barHandler.removeCallbacks(splashTimeout);
         barHandler.removeCallbacks(progressTimeout);
         barHandler.removeCallbacks(agIdleReclaimRunnable);
+        barHandler.removeCallbacks(geminiDoneDebounceRunnable);
         barHandler.removeCallbacks(agDoneDebounceRunnable);
         barHandler.removeCallbacks(sendPendingTimeoutRunnable);
         geminiSendPendingUntilMs = 0L;

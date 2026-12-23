@@ -31,8 +31,6 @@
     <string name="notif_channel_monitor">背景任務監聽</string>
     <string name="notif_channel_monitor_desc">背景存在活躍任務時顯示的低優先級靜音狀態列提示</string>
     <string name="notif_monitor_title">GemOrbit · 任務進行中</string>
-    <string name="notif_monitor_confirming">GemOrbit · 正在確認…</string>
-    <string name="notif_monitor_confirmed_fmt">GemOrbit · 已確認「%1$s」，繼續執行中…</string>
     <string name="notif_permission_denied">未授予通知權限，背景任務提醒已關閉</string>
     <string name="menu_bg_alerts_on">背景任務提醒：已開啟（按需）</string>
     <string name="menu_bg_alerts_off">背景任務提醒：已關閉</string>
@@ -46,6 +44,4 @@
     <string name="alert_gemini_needs_you_title">Gemini Agent 需要你的授權</string>
     <string name="alert_gemini_done_title">Gemini 回覆/任務已完成</string>
     <string name="alert_tap_to_open">點擊在 GemOrbit 中檢視</string>
-    <string name="alert_open_ag_to_handle">點擊進入 Antigravity 處理</string>
-    <string name="alert_quick_action_fallback">快捷確認已失效，點擊進入 Antigravity 處理</string>
 </resources>

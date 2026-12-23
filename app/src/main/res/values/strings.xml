@@ -32,8 +32,6 @@
     <string name="notif_channel_monitor">Background Task Monitor</string>
     <string name="notif_channel_monitor_desc">Silent status indicator while monitoring active background tasks</string>
     <string name="notif_monitor_title">GemOrbit · Task running</string>
-    <string name="notif_monitor_confirming">GemOrbit · Confirming…</string>
-    <string name="notif_monitor_confirmed_fmt">GemOrbit · Confirmed "%1$s", continuing…</string>
     <string name="notif_permission_denied">Notification permission denied; background alerts disabled</string>
     <string name="menu_bg_alerts_on">Background task alerts: ON</string>
     <string name="menu_bg_alerts_off">Background task alerts: OFF</string>
@@ -47,6 +45,4 @@
     <string name="alert_gemini_needs_you_title">Gemini Agent needs your approval</string>
     <string name="alert_gemini_done_title">Gemini response completed</string>
     <string name="alert_tap_to_open">Tap to open in GemOrbit</string>
-    <string name="alert_open_ag_to_handle">Tap to handle in Antigravity</string>
-    <string name="alert_quick_action_fallback">Quick confirmation expired; tap to handle in Antigravity</string>
 </resources>

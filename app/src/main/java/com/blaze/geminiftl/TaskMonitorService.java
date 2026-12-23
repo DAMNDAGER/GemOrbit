@@ -19,8 +19,7 @@ import android.util.Log;
 import java.lang.ref.WeakReference;
 
 /**
- * On-demand foreground service that keeps active WebView task listeners alive in background
- * and executes notification quick-action clicks without launching the Activity.
+ * On-demand foreground service that keeps active WebView task listeners alive in background.
  * Strict guarantees:
  * 1. Declared android:stopWithTask="true" and returns START_NOT_STICKY.
  * 2. onTaskRemoved() immediately stops foreground and self-terminates.
@@ -30,15 +29,8 @@ import java.lang.ref.WeakReference;
 public class TaskMonitorService extends Service {
     private static final String TAG = "GemOrbitMonitor";
 
-    static final String ACTION_APPROVAL_QUICK_CLICK = "com.blaze.geminiftl.pro.ACTION_APPROVAL_QUICK_CLICK";
-    static final String EXTRA_FRAME = "extra_frame";
-    static final String EXTRA_CARD_ID = "extra_card_id";
-    static final String EXTRA_ACTION_ID = "extra_action_id";
-    static final String EXTRA_ACTION_LABEL = "extra_action_label";
-
     interface Callback {
         void onMonitorStoppedByVpnOrTask(boolean taskRemoved);
-        void onNotificationQuickAction(String frame, String cardId, String actionId, String label);
     }
 
     private static volatile boolean running = false;
@@ -141,13 +133,40 @@ public class TaskMonitorService extends Service {
         });
     }
 
-    static void stop(Context context) {
-        if (context == null) return;
+    /**
+     * Synchronously detaches and removes the foreground notification on the live service instance
+     * before stopping the service, eliminating any async race with completion notifications.
+     */
+    static void stopImmediately(Context context) {
         running = false;
-        try {
-            context.stopService(new Intent(context, TaskMonitorService.class));
-        } catch (Exception ignored) {
+        TaskMonitorService svc = instanceRef.get();
+        if (svc != null) {
+            instanceRef.clear();
+            svc.unregisterVpnMonitor();
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    svc.stopForeground(STOP_FOREGROUND_REMOVE);
+                } else {
+                    //noinspection deprecation
+                    svc.stopForeground(true);
+                }
+            } catch (Exception ignored) {
+            }
+            try {
+                svc.stopSelf();
+            } catch (Exception ignored) {
+            }
         }
+        if (context != null) {
+            try {
+                context.stopService(new Intent(context, TaskMonitorService.class));
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    static void stop(Context context) {
+        stopImmediately(context);
     }
 
     private void startForegroundCompat(int id, Notification notification) {
@@ -161,30 +180,6 @@ public class TaskMonitorService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         instanceRef = new WeakReference<>(this);
-
-        if (intent != null && ACTION_APPROVAL_QUICK_CLICK.equals(intent.getAction())) {
-            String frame = intent.getStringExtra(EXTRA_FRAME);
-            String cardId = intent.getStringExtra(EXTRA_CARD_ID);
-            String actionId = intent.getStringExtra(EXTRA_ACTION_ID);
-            String label = intent.getStringExtra(EXTRA_ACTION_LABEL);
-            if (!running) {
-                try {
-                    startForegroundCompat(
-                            NotificationHelper.MONITOR_NOTIFICATION_ID,
-                            NotificationHelper.buildMonitorNotification(this, getString(R.string.notif_monitor_confirming))
-                    );
-                    running = true;
-                    registerVpnMonitor();
-                } catch (Exception e) {
-                    Log.w(TAG, "[quickClick] startForeground failed", e);
-                }
-            }
-            Callback cb = callbackRef.get();
-            if (cb != null) {
-                mainHandler.post(() -> cb.onNotificationQuickAction(frame, cardId, actionId, label));
-            }
-            return START_NOT_STICKY;
-        }
 
         if (!hasActiveVpn(this)) {
             notifyStopped(false);
