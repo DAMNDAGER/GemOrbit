@@ -1,7 +1,6 @@
 <resources>
     <string name="error_copy">請手動選取並複製文字</string>
     <!-- StarDialog -->
-    
     <string name="dialog_OK_button">確定</string>
     <string name="dialog_NO_button">否</string>
     <string name="dialog_Later_button">稍後再說</string>
@@ -18,10 +17,32 @@
     <string name="reset_chat_confirm">這將清除 Cookie、快取和網站資料，並使您登出。是否繼續？</string>
     <string name="reset_chat_done">對話已重設</string>
     <string name="mic_permission_denied">麥克風權限遭拒</string>
-    <string name="loading_connecting">正在連線至 Gemini…</string>
+    <string name="loading_connecting">正在連線至 GemOrbit…</string>
     <string name="net_error_title">頁面載入失敗</string>
     <string name="net_error_message">請檢查網路或代理節點狀態後重試。</string>
     <string name="net_error_retry">重試</string>
     <string name="shortcut_reload">重新載入</string>
-    <string name="shortcut_reload_long">重新載入 Gemini</string>
+    <string name="shortcut_reload_long">重新載入目前頁面</string>
+    <string name="shortcut_antigravity">Antigravity</string>
+    <string name="shortcut_antigravity_long">直達 Google Antigravity</string>
+    <!-- Dual WebView & Background Task Alerts -->
+    <string name="notif_channel_alerts">任務與授權提醒</string>
+    <string name="notif_channel_alerts_desc">當 Antigravity 或 Gemini 任務完成或需要人工確認時發送提醒</string>
+    <string name="notif_channel_monitor">背景任務監聽</string>
+    <string name="notif_channel_monitor_desc">背景存在活躍任務時顯示的低優先級靜音狀態列提示</string>
+    <string name="notif_monitor_title">GemOrbit 任務監聽中 · 滑掉背景即停</string>
+    <string name="notif_monitor_text">偵測到活躍任務，回到前景或中斷 VPN 自動停止</string>
+    <string name="notif_permission_denied">未授予通知權限，背景任務提醒已關閉</string>
+    <string name="menu_bg_alerts_on">背景任務提醒：已開啟（按需）</string>
+    <string name="menu_bg_alerts_off">背景任務提醒：已關閉</string>
+    <string name="menu_reclaim_ag">立即釋放 Antigravity 記憶體</string>
+    <string name="menu_reload_current">重新整理目前頁面</string>
+    <string name="toast_ag_reclaimed">已釋放 Antigravity，退回單核省記憶體模式</string>
+    <string name="toast_bg_alerts_enabled">已開啟按需背景任務提醒</string>
+    <string name="toast_bg_alerts_disabled">已關閉背景任務提醒</string>
+    <string name="alert_ag_needs_you_title">Antigravity 需要你的確認</string>
+    <string name="alert_ag_done_title">Antigravity 任務已完成</string>
+    <string name="alert_gemini_needs_you_title">Gemini Agent 需要你的授權</string>
+    <string name="alert_gemini_done_title">Gemini 回覆/任務已完成</string>
+    <string name="alert_tap_to_open">點擊在 GemOrbit 中檢視</string>
 </resources>

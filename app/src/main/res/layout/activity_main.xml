@@ -5,10 +5,23 @@
     android:layout_height="match_parent"
     android:fitsSystemWindows="true">
 
-    <WebView
-        android:id="@+id/chatWebView"
+    <FrameLayout
+        android:id="@+id/webViewHost"
         android:layout_width="match_parent"
-        android:layout_height="match_parent" />
+        android:layout_height="match_parent">
+
+        <WebView
+            android:id="@+id/chatWebView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+    </FrameLayout>
+
+    <!-- Draggable edge-docked magnetic pill for 0ms Gemini <-> Antigravity switching -->
+    <com.blaze.geminiftl.OrbitSwitcherView
+        android:id="@+id/orbitSwitcher"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end" />
 
     <!-- Subtle 2dp top loading progress bar -->
     <ProgressBar
@@ -42,7 +55,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:letterSpacing="0.02"
-                android:text="Gemini"
+                android:text="GemOrbit"
                 android:textSize="26sp"
                 android:textStyle="bold" />
 

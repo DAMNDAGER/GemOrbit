@@ -59,7 +59,7 @@ jobs:
           echo "tag=v$name" >> "$GITHUB_OUTPUT"
           suffix=""
           if [ "$DIAGNOSTICS" = "true" ]; then suffix="-diagnostics"; fi
-          echo "apk=Gemini-Lite-Pro-v$name$suffix.apk" >> "$GITHUB_OUTPUT"
+          echo "apk=GemOrbit-v$name$suffix.apk" >> "$GITHUB_OUTPUT"
           echo "diagnostics=$DIAGNOSTICS" >> "$GITHUB_OUTPUT"
           echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
           echo "bump=$BUMP" >> "$GITHUB_OUTPUT"
@@ -146,9 +146,8 @@ jobs:
             if [ -n "$prev" ]; then
               git log "$prev..HEAD" --no-merges --pretty='- %s' | grep -v '^- Release v' || true
             else
-              echo "- **Floating Element Blocker.** Shield button decoupled from Gemini DOM into an independent draggable edge-snapping floating dock, fixing Agent page UI glitches and sidebar scrolling."
-              echo "- **Independent Package ID.** Uses \`com.blaze.geminiftl.pro\` so it can be installed alongside the original app."
-              echo "- **Fixed Release Signing Key.** Every build produces a consistently signed Release APK for seamless in-place updates."
+              echo "- **GemOrbit Dual-WebView Client.** Lightweight Android client combining Google Gemini & Google Antigravity with instant switching, smart idle memory reclamation, and low-data background task alerts."
+              echo "- **Seamless In-Place Upgrade.** Retains package ID \`com.blaze.geminiftl.pro\` and fixed release signing key so existing cookies stay intact."
               echo "- Based on [BlazeFTL/GeminiAssist-FTL](https://github.com/BlazeFTL/GeminiAssist-FTL) (GPL-3.0)."
             fi
           } > notes.md
@@ -163,7 +162,7 @@ jobs:
         run: |
           gh release delete "$TAG" --cleanup-tag --yes 2>/dev/null || true
           gh release create "$TAG" "out/$APK" \
-            --title "Gemini-Lite Pro v$VNAME" \
+            --title "GemOrbit v$VNAME" \
             --notes-file notes.md \
             --target "$(git rev-parse HEAD)" \
             --latest

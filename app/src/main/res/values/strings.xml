@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name" translatable="false">Gemini-Lite Pro</string>
+    <string name="app_name" translatable="false">GemOrbit</string>
     <string name="error_copy">Please select and copy text manually</string>
     <!-- StarDialog -->
     <string name="dialog_OK_button">OK</string>
@@ -18,10 +18,32 @@
     <string name="reset_chat_confirm">This clears cookies, cache and site data, and signs you out. Continue?</string>
     <string name="reset_chat_done">Chat reset</string>
     <string name="mic_permission_denied">Microphone permission denied</string>
-    <string name="loading_connecting">Connecting to Gemini…</string>
+    <string name="loading_connecting">Connecting to GemOrbit…</string>
     <string name="net_error_title">Failed to load page</string>
     <string name="net_error_message">Check your network or proxy connection and try again.</string>
     <string name="net_error_retry">Retry</string>
     <string name="shortcut_reload">Reload</string>
-    <string name="shortcut_reload_long">Reload Gemini</string>
+    <string name="shortcut_reload_long">Reload current page</string>
+    <string name="shortcut_antigravity">Antigravity</string>
+    <string name="shortcut_antigravity_long">Open Google Antigravity</string>
+    <!-- Dual WebView & Background Task Alerts -->
+    <string name="notif_channel_alerts">Task &amp; Approval Alerts</string>
+    <string name="notif_channel_alerts_desc">Alerts when Antigravity or Gemini tasks complete or need your approval</string>
+    <string name="notif_channel_monitor">Background Task Monitor</string>
+    <string name="notif_channel_monitor_desc">Silent status indicator while monitoring active background tasks</string>
+    <string name="notif_monitor_title">GemOrbit task monitor active</string>
+    <string name="notif_monitor_text">Swipe app away from recents to stop immediately</string>
+    <string name="notif_permission_denied">Notification permission denied; background alerts disabled</string>
+    <string name="menu_bg_alerts_on">Background task alerts: ON</string>
+    <string name="menu_bg_alerts_off">Background task alerts: OFF</string>
+    <string name="menu_reclaim_ag">Release Antigravity memory</string>
+    <string name="menu_reload_current">Reload current page</string>
+    <string name="toast_ag_reclaimed">Antigravity released (single-core mode)</string>
+    <string name="toast_bg_alerts_enabled">Background task alerts enabled (on-demand)</string>
+    <string name="toast_bg_alerts_disabled">Background task alerts disabled</string>
+    <string name="alert_ag_needs_you_title">Antigravity needs your approval</string>
+    <string name="alert_ag_done_title">Antigravity task completed</string>
+    <string name="alert_gemini_needs_you_title">Gemini Agent needs your approval</string>
+    <string name="alert_gemini_done_title">Gemini response completed</string>
+    <string name="alert_tap_to_open">Tap to open in GemOrbit</string>
 </resources>

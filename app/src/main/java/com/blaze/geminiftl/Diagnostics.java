@@ -305,7 +305,7 @@ final class Diagnostics {
         long tx = TrafficStats.getUidTxBytes(uid);
         boolean traffic = rx != TrafficStats.UNSUPPORTED && rx0 != TrafficStats.UNSUPPORTED;
 
-        b.append("Gemini-Lite diagnostics\n");
+        b.append("GemOrbit diagnostics\n");
         b.append("Query strings are removed from all addresses. Long hex ids outside gstatic.com are masked.\n\n");
         b.append("version ").append(BuildConfig.VERSION_NAME).append(" (").append(BuildConfig.VERSION_CODE).append(")\n");
         b.append("Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append("), ")
@@ -530,7 +530,7 @@ final class Diagnostics {
             @Override
             public void onClick(View v) {
                 ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
-                if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Gemini-Lite diagnostics", last[0]));
+                if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("GemOrbit diagnostics", last[0]));
                 Toast.makeText(act, "Report copied", Toast.LENGTH_SHORT).show();
             }
         }, true));
@@ -619,7 +619,7 @@ final class Diagnostics {
             File[] old = dir.listFiles();
             if (old != null) for (File f : old) //noinspection ResultOfMethodCallIgnored
                 f.delete();
-            File f = new File(dir, "gemini-lite-diagnostics-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".txt");
+            File f = new File(dir, "gemorbit-diagnostics-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".txt");
             Writer w = new OutputStreamWriter(new FileOutputStream(f), "UTF-8");
             try {
                 w.write(text);

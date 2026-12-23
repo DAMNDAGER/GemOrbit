@@ -3,6 +3,17 @@
     xmlns:tools="http://schemas.android.com/tools"
     tools:targetApi="25">
     <shortcut
+        android:shortcutId="open_antigravity"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_antigravity"
+        android:shortcutLongLabel="@string/shortcut_antigravity_long">
+        <intent
+            android:action="com.blaze.geminiftl.pro.ACTION_OPEN_ANTIGRAVITY"
+            android:targetPackage="com.blaze.geminiftl.pro"
+            android:targetClass="com.blaze.geminiftl.MainActivity" />
+    </shortcut>
+    <shortcut
         android:shortcutId="reload_page"
         android:enabled="true"
         android:icon="@mipmap/ic_launcher"

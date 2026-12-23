@@ -637,6 +637,10 @@
     return true;
   }
 
+  function detachPtrMove() {
+    document.removeEventListener('touchmove', onPtrTouchMove, true);
+  }
+
   function onPtrTouchStart(e) {
     if (ptrRefreshing || !e.touches || e.touches.length !== 1) return;
     var target = e.target;
@@ -654,6 +658,7 @@
       sy: t.clientY,
       panel: sidebar
     };
+    document.addEventListener('touchmove', onPtrTouchMove, { capture: true, passive: false });
   }
 
   function onPtrTouchMove(e) {
@@ -712,6 +717,7 @@
   }
 
   function finishPtr(canceled) {
+    detachPtrMove();
     if (!ptr) return;
     var was = ptr;
     ptr = null;
@@ -1126,7 +1132,6 @@
       if (quotePill && (!e.target || !quotePill.contains(e.target))) hideQuotePill();
       onPtrTouchStart(e);
     }, { capture: true, passive: true });
-    document.addEventListener('touchmove', onPtrTouchMove, { capture: true, passive: false });
     document.addEventListener('touchend', function () {
       touchActive = false;
       finishPtr(false);

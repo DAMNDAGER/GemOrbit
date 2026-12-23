@@ -19,7 +19,9 @@ public class GeminiApp extends Application {
             "download_capture.js",
             "clean_promos.js",
             "code_blocks.js",
-            "theme_sync.js"
+            "theme_sync.js",
+            "notify_bridge.js",
+            "antigravity_state.js"
     };
     private static final ConcurrentHashMap<String, String> ASSET_CACHE = new ConcurrentHashMap<>();
 

@@ -1,9 +1,9 @@
 (function () {
   'use strict';
-  // Loaded in every frame. Only act inside the Gemini page, never on other sites.
+  // Loaded in every frame. Only act inside Gemini or Antigravity pages, never on other sites.
   var anc = location.ancestorOrigins;
   var top = anc && anc.length ? anc[anc.length - 1] : location.origin;
-  if (top !== 'https://gemini.google.com') return;
+  if (top !== 'https://gemini.google.com' && top !== 'https://antigravity.google.com') return;
   if (window.__geminiLiteDownload) return;
   window.__geminiLiteDownload = true;
 

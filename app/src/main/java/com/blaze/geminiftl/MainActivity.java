@@ -20,10 +20,12 @@ import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.ClipData;
+import android.content.ComponentCallbacks2;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Rect;
@@ -39,6 +41,7 @@ import android.util.Log;
 import android.util.TypedValue;
 import android.view.ContextMenu;
 import android.view.KeyEvent;
+import android.view.Menu;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -57,11 +60,14 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.PopupMenu;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.core.content.FileProvider;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.webkit.URLUtilCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
@@ -77,16 +83,37 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.Locale;
+import java.util.Set;
 
-public class MainActivity extends Activity {
+public class MainActivity extends Activity implements TaskMonitorService.Callback {
 
-    private static final String TAG = "geminiAssist";
+    private static final String TAG = "GemOrbit";
     private static final String GEMINI_ORIGIN = "https://gemini.google.com";
     private static final String GEMINI_ROOT_URL = "https://gemini.google.com/";
     private static final String GEMINI_APP_URL = "https://gemini.google.com/app";
+    private static final String ANTIGRAVITY_ORIGIN = "https://antigravity.google.com";
+    private static final String ANTIGRAVITY_URL = "https://antigravity.google.com/";
+
     private static final String ACTION_RELOAD = "com.blaze.geminiftl.pro.ACTION_RELOAD";
+    private static final String ACTION_OPEN_ANTIGRAVITY = "com.blaze.geminiftl.pro.ACTION_OPEN_ANTIGRAVITY";
     private static final String THEME_JS_OBJECT = "geminiLiteTheme";
     private static final String DOWNLOAD_JS_OBJECT = "geminiAssistDownload";
+    private static final String BRIDGE_JS_OBJECT = "gemOrbitBridge";
+
+    private static final String PREFS = "gemini_lite";
+    private static final String KEY_BG_ALERTS = "bg_alerts_enabled";
+
+    private static final int TAB_GEMINI = 0;
+    private static final int TAB_ANTIGRAVITY = 1;
+    private static final long AG_IDLE_RECLAIM_MS = 4 * 60 * 1000L; // 4 minutes idle auto-reclaim
+
+    private enum AntigravityState {
+        DESTROYED,
+        FOREGROUND,
+        BACKGROUND_ACTIVE,
+        BACKGROUND_IDLE
+    }
+
     // Minimal floating entry only injected in optional -Pdiagnostics=true builds
     private static final String DIAG_BTN_JS = "(function(){if(window.top!==window||window.__glpDiagBtn||!window.ftlDiag)return;window.__glpDiagBtn=true;"
             + "function add(){if(!document.body)return;var b=document.createElement('button');b.type='button';b.textContent='Diag';"
@@ -95,17 +122,34 @@ public class MainActivity extends Activity {
             + "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',add);else add();})();";
 
     // A generated file can be made by a frame on another origin. Any frame may load the script and post, but the
-    // script only acts inside the Gemini page and onFrameMessage() checks the page again.
-    private static final java.util.Set<String> FRAME_ORIGINS = Collections.singleton("*");
+    // script only acts inside Gemini/Antigravity pages and onFrameMessage() checks the page again.
+    private static final Set<String> FRAME_ORIGINS = Collections.singleton("*");
     private final java.util.Map<String, androidx.webkit.JavaScriptReplyProxy> frameProxies = new java.util.HashMap<>();
 
     private final Context context = this;
     private FrameLayout rootContainer;
+    private FrameLayout webViewHost;
     private WebView chatWebView = null;
-    private WebSettings chatWebSettings = null;
+    private WebView antigravityWebView = null;
     private CookieManager chatCookieManager = null;
+    private OrbitSwitcherView orbitSwitcher;
 
-    // Native cold-start skeleton, thin progress bar, and VPN/error overlays
+    private int activeTab = TAB_GEMINI;
+    private AntigravityState agState = AntigravityState.DESTROYED;
+    private String lastAntigravityUrl = null;
+
+    // Live task state reported by notify_bridge.js & antigravity_state.js
+    private boolean geminiRunning = false;
+    private boolean geminiNeedsYou = false;
+    private boolean agRemoteControl = false;
+    private boolean agRunning = false;
+    private boolean agNeedsYou = false;
+    private boolean agTransportActive = false;
+
+    private boolean bgAlertsEnabled = false;
+    private boolean backgroundMonitorArmed = false;
+
+    // Native cold-start skeleton, thin progress bar, and error overlays
     private ProgressBar loadingProgress;
     private View splashOverlay;
     private TextView splashTitle;
@@ -122,7 +166,7 @@ public class MainActivity extends Activity {
     private boolean hasLoadedOnce = false;
     private boolean mainFrameError = false;
     private boolean splashVisible = false;
-    private String lastRequestedUrl = null;
+    private String lastGeminiUrl = null;
     private String failedUrl = null;
     private String pendingRecoveryUrl = null;
 
@@ -136,9 +180,18 @@ public class MainActivity extends Activity {
     private final Runnable progressTimeout = () -> {
         if (loadingProgress != null) loadingProgress.setVisibility(View.GONE);
     };
+    private final Runnable agIdleReclaimRunnable = () -> {
+        if (agState == AntigravityState.BACKGROUND_IDLE && !isAntigravityBusy()) {
+            Log.i(TAG, "[idleReclaim] Antigravity idle timeout reached; reclaiming memory");
+            reclaimAntigravityWebView(false);
+        }
+    };
+
     private android.graphics.Bitmap barPixel;
     private boolean barSampling = false;
     private int pageColor = 0xFFFAF9F9;
+    private int geminiPageColor = 0xFFFAF9F9;
+    private int agPageColor = 0xFF131314;
     private int lastStatusColor = 0;
     private int lastNavColor = 0;
     private int lastLight = -1;
@@ -154,6 +207,7 @@ public class MainActivity extends Activity {
     private File captureFile;
     private Uri captureUri;
     private static final int STORAGE_PERMISSION_REQUEST_CODE = 101;
+    private static final int NOTIF_PERMISSION_REQUEST_CODE = 102;
 
     private android.webkit.PermissionRequest pendingPermissionRequest;
     private String[] pendingBlobDownload;
@@ -168,7 +222,9 @@ public class MainActivity extends Activity {
         setContentView(R.layout.activity_main);
 
         rootContainer = findViewById(R.id.rootContainer);
+        webViewHost = findViewById(R.id.webViewHost);
         chatWebView = findViewById(R.id.chatWebView);
+        orbitSwitcher = findViewById(R.id.orbitSwitcher);
         loadingProgress = findViewById(R.id.loadingProgress);
         splashOverlay = findViewById(R.id.splashOverlay);
         splashTitle = findViewById(R.id.splashTitle);
@@ -182,14 +238,46 @@ public class MainActivity extends Activity {
 
         Diagnostics.init(getApplicationContext());
         TrackerBlocker.removeOldAssetCache(getApplicationContext());
+        TaskMonitorService.setCallback(this);
+
+        SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        bgAlertsEnabled = sp.getBoolean(KEY_BG_ALERTS, false);
+
         pageColor = savedBarColor();
+        geminiPageColor = pageColor;
+        agPageColor = isNight() ? 0xFF131314 : 0xFFFAF9F9;
         applySystemBars(pageColor, navFor(pageColor));
         applyOverlayTheme(pageColor);
 
         chatCookieManager = CookieManager.getInstance();
         chatCookieManager.setAcceptCookie(true);
 
-        configureWebView(chatWebView);
+        // Cold start: ONLY initialize Gemini WebView (zero Antigravity memory overhead)
+        configureWebView(chatWebView, TAB_GEMINI);
+
+        if (orbitSwitcher != null) {
+            orbitSwitcher.applyTheme(pageColor);
+            orbitSwitcher.setListener(new OrbitSwitcherView.Listener() {
+                @Override
+                public void onSwitchTab() {
+                    switchToTab(activeTab == TAB_GEMINI ? TAB_ANTIGRAVITY : TAB_GEMINI);
+                }
+
+                @Override
+                public void onLongPressSwitcher(View anchor) {
+                    showSwitcherMenu(anchor);
+                }
+            });
+        }
+
+        // Hide magnetic switcher pill while soft keyboard is open
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer, (v, insets) -> {
+            if (orbitSwitcher != null) {
+                boolean imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime());
+                orbitSwitcher.setTemporarilyHidden(imeVisible);
+            }
+            return ViewCompat.onApplyWindowInsets(v, insets);
+        });
 
         // Android 13+ / 15 predictive back gesture support (HyperOS 2 edge-swipe back)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -201,21 +289,40 @@ public class MainActivity extends Activity {
 
         focusPromptPending = isAssistIntent(getIntent());
         startInitialLoad();
+        handleRouteIntent(getIntent());
     }
 
-    private void configureWebView(WebView wv) {
-        wv.setBackgroundColor(pageColor);
+    private WebView activeWebView() {
+        if (activeTab == TAB_ANTIGRAVITY && antigravityWebView != null) {
+            return antigravityWebView;
+        }
+        return chatWebView;
+    }
+
+    private boolean isAntigravityBusy() {
+        return agRemoteControl || agRunning || agNeedsYou || agTransportActive;
+    }
+
+    private boolean hasAnyActiveBackgroundTask() {
+        return geminiRunning || geminiNeedsYou || (antigravityWebView != null && isAntigravityBusy());
+    }
+
+    private void configureWebView(WebView wv, final int tab) {
+        final String tabOrigin = (tab == TAB_ANTIGRAVITY) ? ANTIGRAVITY_ORIGIN : GEMINI_ORIGIN;
+        final Set<String> strictOrigin = Collections.singleton(tabOrigin);
+
+        wv.setBackgroundColor(tab == TAB_ANTIGRAVITY ? agPageColor : geminiPageColor);
         registerForContextMenu(wv);
         chatCookieManager.setAcceptThirdPartyCookies(wv, false);
 
-        // Keep WebView renderer bound to process lifecycle on Android 8+ (faster warm resume on 12-16GB devices)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, false);
+            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         }
 
         wv.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onProgressChanged(WebView view, int newProgress) {
+                if (view != activeWebView()) return;
                 if (loadingProgress != null) {
                     if (newProgress >= 96) {
                         barHandler.removeCallbacks(progressTimeout);
@@ -230,7 +337,7 @@ public class MainActivity extends Activity {
                 if (splashVisible) {
                     String currentUrl = view != null ? view.getUrl() : null;
                     // Never cover Google sign-in / OAuth / 2FA pages
-                    if (currentUrl != null && !isGeminiUrl(currentUrl)) {
+                    if (currentUrl != null && !isAppOriginUrl(currentUrl)) {
                         dismissSplash();
                     } else if (newProgress >= 85) {
                         dismissSplash();
@@ -251,8 +358,8 @@ public class MainActivity extends Activity {
             public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
                 finishUpload(null);
                 mUploadMessage = filePathCallback;
-                Log.d(TAG, "[onShowFileChooser] mode=" + fileChooserParams.getMode() + " capture=" + fileChooserParams.isCaptureEnabled()
-                        + " accept=" + java.util.Arrays.toString(fileChooserParams.getAcceptTypes()));
+                Log.d(TAG, "[onShowFileChooser] tab=" + tab + " mode=" + fileChooserParams.getMode()
+                        + " capture=" + fileChooserParams.isCaptureEnabled());
 
                 if (fileChooserParams.isCaptureEnabled() && startCapture(fileChooserParams.getAcceptTypes())) return true;
 
@@ -267,7 +374,8 @@ public class MainActivity extends Activity {
             @Override
             public void onPermissionRequest(final android.webkit.PermissionRequest request) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    if (request.getResources().length > 0 && request.getResources()[0].equals(android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
+                    if (request.getResources().length > 0
+                            && request.getResources()[0].equals(android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
                         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                             request.grant(request.getResources());
                         } else {
@@ -305,10 +413,15 @@ public class MainActivity extends Activity {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
-                mainFrameError = false;
-                if (url != null && !url.equals("about:blank")) lastRequestedUrl = url;
+                if (url != null && !url.equals("about:blank")) {
+                    if (tab == TAB_GEMINI) lastGeminiUrl = url;
+                    else if (url.startsWith(ANTIGRAVITY_ORIGIN)) lastAntigravityUrl = url;
+                }
                 Diagnostics.pageStarted(url);
-                if (url != null && !isGeminiUrl(url)) {
+                if (view != activeWebView()) return;
+
+                mainFrameError = false;
+                if (url != null && !isAppOriginUrl(url)) {
                     dismissSplash();
                 }
                 if (loadingProgress != null) {
@@ -323,6 +436,9 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 Diagnostics.pageFinished(url);
+                syncWebViewBgFlag(view, view != activeWebView());
+                if (view != activeWebView()) return;
+
                 barHandler.removeCallbacks(progressTimeout);
                 if (loadingProgress != null) loadingProgress.setVisibility(View.GONE);
                 dismissSplash();
@@ -332,7 +448,7 @@ public class MainActivity extends Activity {
                     hideStatusOverlay();
                 }
                 scheduleBarSample();
-                if (focusPromptPending && !mainFrameError) {
+                if (tab == TAB_GEMINI && focusPromptPending && !mainFrameError) {
                     focusPromptPending = false;
                     focusPrompt();
                 }
@@ -343,10 +459,13 @@ public class MainActivity extends Activity {
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request == null || !request.isForMainFrame()) return;
                 String desc = error != null && error.getDescription() != null ? error.getDescription().toString() : "";
-                Log.w(TAG, "[onReceivedError] " + (error != null ? error.getErrorCode() : -1) + ": " + desc + " @ " + request.getUrl());
+                Log.w(TAG, "[onReceivedError] tab=" + tab + " " + (error != null ? error.getErrorCode() : -1) + ": " + desc + " @ " + request.getUrl());
                 if (desc.contains("ERR_ABORTED")) return;
+                if (view != activeWebView()) return;
+
                 mainFrameError = true;
-                failedUrl = request.getUrl() != null ? request.getUrl().toString() : initialUrl();
+                failedUrl = request.getUrl() != null ? request.getUrl().toString()
+                        : (tab == TAB_ANTIGRAVITY ? ANTIGRAVITY_URL : initialGeminiUrl());
                 dismissSplash();
                 barHandler.removeCallbacks(progressTimeout);
                 if (loadingProgress != null) loadingProgress.setVisibility(View.GONE);
@@ -356,10 +475,19 @@ public class MainActivity extends Activity {
             @TargetApi(Build.VERSION_CODES.O)
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                if (view != chatWebView) return false;
-                Log.w(TAG, "[onRenderProcessGone] didCrash=" + (detail != null && detail.didCrash()));
-                recoverWebView();
-                return true;
+                Log.w(TAG, "[onRenderProcessGone] tab=" + tab + " didCrash=" + (detail != null && detail.didCrash()));
+                if (view == antigravityWebView) {
+                    reclaimAntigravityWebView(false);
+                    if (activeTab == TAB_ANTIGRAVITY && isForeground) {
+                        switchToTab(TAB_ANTIGRAVITY);
+                    }
+                    return true;
+                }
+                if (view == chatWebView) {
+                    recoverGeminiWebView();
+                    return true;
+                }
+                return false;
             }
         });
 
@@ -369,7 +497,7 @@ public class MainActivity extends Activity {
                 return;
             }
             if (url.startsWith("blob:")) {
-                downloadBlob(url, URLUtilCompat.getFilenameFromContentDisposition(contentDisposition), mimetype);
+                downloadBlob(wv, url, URLUtilCompat.getFilenameFromContentDisposition(contentDisposition), mimetype);
                 return;
             }
             String filename = URLUtilCompat.getFilenameFromContentDisposition(contentDisposition);
@@ -377,6 +505,7 @@ public class MainActivity extends Activity {
             enqueueHttpDownload(url, userAgent, filename);
         });
 
+        // Blob download capture bridge
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             WebViewCompat.addWebMessageListener(wv, DOWNLOAD_JS_OBJECT, FRAME_ORIGINS,
                     (view, message, sourceOrigin, isMainFrame, replyProxy) ->
@@ -390,91 +519,362 @@ public class MainActivity extends Activity {
             WebViewCompat.addDocumentStartJavaScript(wv,
                     "(function(){var revoke=URL.revokeObjectURL;" +
                     "URL.revokeObjectURL=function(u){setTimeout(function(){revoke.call(URL,u);},60000);};})();",
-                    Collections.singleton(GEMINI_ORIGIN));
+                    strictOrigin);
         }
 
-        if (Diagnostics.ENABLED && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addDocumentStartJavaScript(wv,
-                    "try{performance.setResourceTimingBufferSize(5000);}catch(e){}",
-                    Collections.singleton(GEMINI_ORIGIN));
-        }
-        if (Diagnostics.ENABLED && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            WebViewCompat.addWebMessageListener(wv, Diagnostics.JS_OBJECT, Collections.singleton(GEMINI_ORIGIN),
+        // Strict origin-isolated GemOrbit bridge: window.Notification + DOM task state (NEVER injected into accounts.google.com)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+                && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addWebMessageListener(wv, BRIDGE_JS_OBJECT, strictOrigin,
                     (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
-                        if (isMainFrame) runOnUiThread(() -> Diagnostics.show(this, chatWebView));
+                        if (isMainFrame) onBridgeMessage(message.getData());
                     });
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                WebViewCompat.addDocumentStartJavaScript(wv, DIAG_BTN_JS, Collections.singleton(GEMINI_ORIGIN));
+            WebViewCompat.addDocumentStartJavaScript(wv, readAsset("notify_bridge.js"), strictOrigin);
+            if (tab == TAB_ANTIGRAVITY) {
+                WebViewCompat.addDocumentStartJavaScript(wv, readAsset("antigravity_state.js"), strictOrigin);
             }
         }
 
-        // Silent promo cleaner: hides "Download Gemini app" buttons and top blue promo banner without any floating UI
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addDocumentStartJavaScript(wv, readAsset("clean_promos.js"),
-                    Collections.singleton(GEMINI_ORIGIN));
-        }
-
-        // Light code blocks with line numbers, collapsed preview and a fullscreen viewer
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addDocumentStartJavaScript(wv, readAsset("code_blocks.js"),
-                    Collections.singleton(GEMINI_ORIGIN));
-        }
-
-        // System bars follow the page colour, which Gemini switches between light and dark itself
+        // Theme color sync (strictly per-origin)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
                 && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addWebMessageListener(wv, THEME_JS_OBJECT, Collections.singleton(GEMINI_ORIGIN),
-                    (view, message, sourceOrigin, isMainFrame, replyProxy) -> onPageColor(message.getData()));
-            WebViewCompat.addDocumentStartJavaScript(wv, readAsset("theme_sync.js"),
-                    Collections.singleton(GEMINI_ORIGIN));
+            WebViewCompat.addWebMessageListener(wv, THEME_JS_OBJECT, strictOrigin,
+                    (view, message, sourceOrigin, isMainFrame, replyProxy) -> onPageColor(view, message.getData()));
+            WebViewCompat.addDocumentStartJavaScript(wv, readAsset("theme_sync.js"), strictOrigin);
         }
 
-        chatWebSettings = wv.getSettings();
-        chatWebSettings.setUserAgentString(modUserAgent(chatWebSettings));
-        chatWebSettings.setJavaScriptEnabled(true);
-        chatWebSettings.setJavaScriptCanOpenWindowsAutomatically(true);
-        chatWebSettings.setCacheMode(WebSettings.LOAD_DEFAULT);
-        chatWebSettings.setDomStorageEnabled(true);
-        chatWebSettings.setAllowContentAccess(false);
-        chatWebSettings.setAllowFileAccess(false);
-        chatWebSettings.setBuiltInZoomControls(false);
-        chatWebSettings.setDatabaseEnabled(false);
-        chatWebSettings.setDisplayZoomControls(false);
-        chatWebSettings.setSaveFormData(false);
-        chatWebSettings.setGeolocationEnabled(false);
-        chatWebSettings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        // Gemini-only enhancements (never injected into Antigravity or accounts.google.com)
+        if (tab == TAB_GEMINI) {
+            if (Diagnostics.ENABLED && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                WebViewCompat.addDocumentStartJavaScript(wv,
+                        "try{performance.setResourceTimingBufferSize(5000);}catch(e){}",
+                        strictOrigin);
+            }
+            if (Diagnostics.ENABLED && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                WebViewCompat.addWebMessageListener(wv, Diagnostics.JS_OBJECT, strictOrigin,
+                        (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
+                            if (isMainFrame) runOnUiThread(() -> Diagnostics.show(this, chatWebView));
+                        });
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    WebViewCompat.addDocumentStartJavaScript(wv, DIAG_BTN_JS, strictOrigin);
+                }
+            }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                WebViewCompat.addDocumentStartJavaScript(wv, readAsset("clean_promos.js"), strictOrigin);
+                WebViewCompat.addDocumentStartJavaScript(wv, readAsset("code_blocks.js"), strictOrigin);
+            }
+        }
+
+        WebSettings settings = wv.getSettings();
+        settings.setUserAgentString(modUserAgent(settings));
+        settings.setJavaScriptEnabled(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(true);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowContentAccess(false);
+        settings.setAllowFileAccess(false);
+        settings.setBuiltInZoomControls(false);
+        settings.setDatabaseEnabled(false);
+        settings.setDisplayZoomControls(false);
+        settings.setSaveFormData(false);
+        settings.setGeolocationEnabled(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
     }
 
-    private void recoverWebView() {
-        String resumeUrl = lastRequestedUrl != null ? lastRequestedUrl : initialUrl();
+    // ---- Dual WebView switching & smart memory reclamation
+
+    private void switchToTab(int targetTab) {
+        if (targetTab == TAB_ANTIGRAVITY) {
+            barHandler.removeCallbacks(agIdleReclaimRunnable);
+            boolean newlyCreated = false;
+            if (antigravityWebView == null) {
+                antigravityWebView = new WebView(this);
+                antigravityWebView.setLayoutParams(new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                webViewHost.addView(antigravityWebView);
+                configureWebView(antigravityWebView, TAB_ANTIGRAVITY);
+                newlyCreated = true;
+            }
+            activeTab = TAB_ANTIGRAVITY;
+            agState = AntigravityState.FOREGROUND;
+            hideStatusOverlay();
+
+            if (chatWebView != null) {
+                chatWebView.setVisibility(View.GONE);
+                syncWebViewBgFlag(chatWebView, true);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    chatWebView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, false);
+                }
+            }
+            antigravityWebView.setVisibility(View.VISIBLE);
+            antigravityWebView.onResume();
+            syncWebViewBgFlag(antigravityWebView, false);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                antigravityWebView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+            }
+
+            if (newlyCreated) {
+                String url = lastAntigravityUrl != null ? lastAntigravityUrl : ANTIGRAVITY_URL;
+                antigravityWebView.loadUrl(url);
+            }
+
+            pageColor = agPageColor;
+        } else {
+            activeTab = TAB_GEMINI;
+            hideStatusOverlay();
+            if (chatWebView != null) {
+                chatWebView.setVisibility(View.VISIBLE);
+                chatWebView.onResume();
+                syncWebViewBgFlag(chatWebView, false);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    chatWebView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+                }
+            }
+            if (antigravityWebView != null) {
+                antigravityWebView.setVisibility(View.GONE);
+                syncWebViewBgFlag(antigravityWebView, true);
+                updateAntigravityBackgroundState();
+            }
+            pageColor = geminiPageColor;
+        }
+
+        applySystemBars(pageColor, navFor(pageColor));
+        applyOverlayTheme(pageColor);
+        if (orbitSwitcher != null) {
+            orbitSwitcher.setActiveTab(activeTab == TAB_ANTIGRAVITY);
+            orbitSwitcher.applyTheme(pageColor);
+        }
+        updateSwitcherBadge();
+        scheduleBarSample();
+    }
+
+    private void updateAntigravityBackgroundState() {
+        if (antigravityWebView == null || activeTab == TAB_ANTIGRAVITY) return;
+        if (isAntigravityBusy()) {
+            barHandler.removeCallbacks(agIdleReclaimRunnable);
+            agState = AntigravityState.BACKGROUND_ACTIVE;
+            antigravityWebView.onResume();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                antigravityWebView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, false);
+            }
+        } else {
+            agState = AntigravityState.BACKGROUND_IDLE;
+            antigravityWebView.onPause();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                antigravityWebView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true);
+            }
+            barHandler.removeCallbacks(agIdleReclaimRunnable);
+            barHandler.postDelayed(agIdleReclaimRunnable, AG_IDLE_RECLAIM_MS);
+        }
+    }
+
+    private void reclaimAntigravityWebView(boolean showToast) {
+        barHandler.removeCallbacks(agIdleReclaimRunnable);
+        if (antigravityWebView == null) return;
+        try {
+            String url = antigravityWebView.getUrl();
+            if (url != null && url.startsWith(ANTIGRAVITY_ORIGIN)) {
+                lastAntigravityUrl = url;
+            }
+        } catch (Exception ignored) {
+        }
+        if (activeTab == TAB_ANTIGRAVITY) {
+            activeTab = TAB_GEMINI;
+            if (chatWebView != null) {
+                chatWebView.setVisibility(View.VISIBLE);
+                chatWebView.onResume();
+                syncWebViewBgFlag(chatWebView, false);
+            }
+            pageColor = geminiPageColor;
+            applySystemBars(pageColor, navFor(pageColor));
+            applyOverlayTheme(pageColor);
+            if (orbitSwitcher != null) {
+                orbitSwitcher.setActiveTab(false);
+                orbitSwitcher.applyTheme(pageColor);
+            }
+        }
+        if (webViewHost != null) webViewHost.removeView(antigravityWebView);
+        try {
+            antigravityWebView.stopLoading();
+            antigravityWebView.loadUrl("about:blank");
+            antigravityWebView.removeAllViews();
+            antigravityWebView.destroy();
+        } catch (Exception ignored) {
+        }
+        antigravityWebView = null;
+        agState = AntigravityState.DESTROYED;
+        agRemoteControl = false;
+        agRunning = false;
+        agNeedsYou = false;
+        agTransportActive = false;
+        updateSwitcherBadge();
+        if (showToast) {
+            Toast.makeText(context, R.string.toast_ag_reclaimed, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void syncWebViewBgFlag(WebView wv, boolean bg) {
+        if (wv == null) return;
+        try {
+            wv.evaluateJavascript("window.__gemOrbitBg=" + bg + ";", null);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void updateSwitcherBadge() {
+        if (orbitSwitcher == null) return;
+        int badge = OrbitSwitcherView.BADGE_NONE;
+        if (activeTab == TAB_GEMINI) {
+            if (agNeedsYou) badge = OrbitSwitcherView.BADGE_NEEDS_YOU;
+            else if (agRunning || agRemoteControl) badge = OrbitSwitcherView.BADGE_ACTIVE;
+        } else {
+            if (geminiNeedsYou) badge = OrbitSwitcherView.BADGE_NEEDS_YOU;
+            else if (geminiRunning) badge = OrbitSwitcherView.BADGE_ACTIVE;
+        }
+        orbitSwitcher.setInactiveBadge(badge);
+    }
+
+    private void showSwitcherMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        Menu m = menu.getMenu();
+        m.add(0, 1, 0, bgAlertsEnabled ? R.string.menu_bg_alerts_on : R.string.menu_bg_alerts_off);
+        if (antigravityWebView != null) {
+            m.add(0, 2, 1, R.string.menu_reclaim_ag);
+        }
+        m.add(0, 3, 2, R.string.menu_reload_current);
+        menu.setOnMenuItemClickListener(item -> {
+            int id = item.getItemId();
+            if (id == 1) {
+                toggleBgAlerts();
+                return true;
+            } else if (id == 2) {
+                reclaimAntigravityWebView(true);
+                return true;
+            } else if (id == 3) {
+                reloadActiveWebView();
+                return true;
+            }
+            return false;
+        });
+        menu.show();
+    }
+
+    private void toggleBgAlerts() {
+        if (!bgAlertsEnabled) {
+            if (!NotificationHelper.hasNotificationPermission(this)) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIF_PERMISSION_REQUEST_CODE);
+                    return;
+                }
+            }
+            bgAlertsEnabled = true;
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_BG_ALERTS, true).apply();
+            NotificationHelper.ensureChannels(this);
+            Toast.makeText(context, R.string.toast_bg_alerts_enabled, Toast.LENGTH_SHORT).show();
+        } else {
+            bgAlertsEnabled = false;
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_BG_ALERTS, false).apply();
+            TaskMonitorService.stop(this);
+            Toast.makeText(context, R.string.toast_bg_alerts_disabled, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void onBridgeMessage(String raw) {
+        if (raw == null || raw.isEmpty()) return;
+        try {
+            JSONObject obj = new JSONObject(raw);
+            String type = obj.optString("type");
+            String tab = obj.optString("tab");
+
+            if ("notif_permission_requested".equals(type)) {
+                if (bgAlertsEnabled && !NotificationHelper.hasNotificationPermission(this)
+                        && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    runOnUiThread(() -> requestPermissions(
+                            new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                            NOTIF_PERMISSION_REQUEST_CODE));
+                }
+                return;
+            }
+
+            if ("tab_state".equals(type)) {
+                runOnUiThread(() -> {
+                    if (NotificationHelper.TAB_ANTIGRAVITY.equals(tab)) {
+                        agRemoteControl = obj.optBoolean("remoteControl", false);
+                        agRunning = obj.optBoolean("running", false);
+                        agNeedsYou = obj.optBoolean("needsYou", false);
+                        agTransportActive = obj.optBoolean("transportActive", false);
+                        if (activeTab == TAB_GEMINI && antigravityWebView != null) {
+                            updateAntigravityBackgroundState();
+                        }
+                    } else if (NotificationHelper.TAB_GEMINI.equals(tab)) {
+                        geminiRunning = obj.optBoolean("running", false);
+                        geminiNeedsYou = obj.optBoolean("needsYou", false);
+                    }
+                    updateSwitcherBadge();
+                });
+                return;
+            }
+
+            if ("web_notification".equals(type)) {
+                if (!bgAlertsEnabled) return;
+                boolean tabVisibleInFg = isForeground && (
+                        (NotificationHelper.TAB_ANTIGRAVITY.equals(tab) && activeTab == TAB_ANTIGRAVITY)
+                                || (NotificationHelper.TAB_GEMINI.equals(tab) && activeTab == TAB_GEMINI));
+                if (tabVisibleInFg) return;
+                String title = obj.optString("title", "");
+                String body = obj.optString("body", "");
+                String tag = obj.optString("tag", "web");
+                NotificationHelper.postTaskAlert(this, tab, "web:" + tag, title, body, true);
+                return;
+            }
+
+            if ("dom_alert".equals(type)) {
+                if (!bgAlertsEnabled) return;
+                String kind = obj.optString("kind", "done");
+                String body = obj.optString("body", "");
+                boolean highUrgency = "needs_you".equals(kind);
+                NotificationHelper.postTaskAlert(this, tab, "dom:" + kind, "", body, highUrgency);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "[onBridgeMessage]", e);
+        }
+    }
+
+    private void recoverGeminiWebView() {
+        String resumeUrl = lastGeminiUrl != null ? lastGeminiUrl : initialGeminiUrl();
         frameProxies.clear();
         if (chatWebView != null) {
-            if (rootContainer != null) rootContainer.removeView(chatWebView);
+            if (webViewHost != null) webViewHost.removeView(chatWebView);
             try {
                 chatWebView.destroy();
             } catch (Exception ignored) {
             }
             chatWebView = null;
         }
-        if (rootContainer == null || isFinishing()) return;
+        if (webViewHost == null || isFinishing()) return;
         WebView fresh = new WebView(this);
         fresh.setId(R.id.chatWebView);
         fresh.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        rootContainer.addView(fresh, 0);
+        webViewHost.addView(fresh, 0);
         chatWebView = fresh;
-        configureWebView(chatWebView);
+        configureWebView(chatWebView, TAB_GEMINI);
+        if (activeTab != TAB_GEMINI) {
+            chatWebView.setVisibility(View.GONE);
+        }
         if (!isForeground) {
             pendingRecoveryUrl = resumeUrl;
             chatWebView.onPause();
             return;
         }
-        hideStatusOverlay();
-        showSplash();
+        if (activeTab == TAB_GEMINI) {
+            hideStatusOverlay();
+            showSplash();
+        }
         chatWebView.loadUrl(resumeUrl);
     }
 
-    private String initialUrl() {
+    private String initialGeminiUrl() {
         try {
             String cookies = chatCookieManager != null ? chatCookieManager.getCookie(GEMINI_ORIGIN) : null;
             if (cookies != null && (cookies.contains("SID=") || cookies.contains("__Secure-1PSID="))) {
@@ -486,18 +886,32 @@ public class MainActivity extends Activity {
         return GEMINI_ROOT_URL;
     }
 
-    private static boolean isGeminiUrl(String url) {
-        return url != null && url.startsWith(GEMINI_ORIGIN);
+    private static boolean isAppOriginUrl(String url) {
+        return url != null && (url.startsWith(GEMINI_ORIGIN) || url.startsWith(ANTIGRAVITY_ORIGIN));
     }
 
     private void startInitialLoad() {
         mainFrameError = false;
         hideStatusOverlay();
         showSplash();
-        String target = failedUrl != null ? failedUrl : initialUrl();
+        String target = failedUrl != null ? failedUrl : initialGeminiUrl();
         failedUrl = null;
-        lastRequestedUrl = target;
+        lastGeminiUrl = target;
         if (chatWebView != null) chatWebView.loadUrl(target);
+    }
+
+    private void reloadActiveWebView() {
+        hideStatusOverlay();
+        WebView wv = activeWebView();
+        String cur = wv != null ? wv.getUrl() : null;
+        if (wv != null && cur != null && cur.startsWith("http")) {
+            wv.stopLoading();
+            wv.loadUrl(cur);
+        } else if (activeTab == TAB_ANTIGRAVITY && antigravityWebView != null) {
+            antigravityWebView.loadUrl(lastAntigravityUrl != null ? lastAntigravityUrl : ANTIGRAVITY_URL);
+        } else {
+            startInitialLoad();
+        }
     }
 
     private boolean handleExternalScheme(String url) {
@@ -580,7 +994,7 @@ public class MainActivity extends Activity {
         String base = getString(R.string.net_error_message);
         statusMessage.setText(detail != null && !detail.isEmpty() ? base + "\n(" + detail + ")" : base);
         statusPrimaryBtn.setText(R.string.net_error_retry);
-        statusPrimaryBtn.setOnClickListener(v -> startInitialLoad());
+        statusPrimaryBtn.setOnClickListener(v -> reloadActiveWebView());
         statusSecondaryBtn.setVisibility(View.GONE);
         statusOverlay.setVisibility(View.VISIBLE);
     }
@@ -633,25 +1047,48 @@ public class MainActivity extends Activity {
         return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
     }
 
-    // ---- Activity lifecycle: freeze WebView JS timers in background; resume instantly when returning
+    // ---- Activity lifecycle & on-demand Android 14/15 compliant background monitoring
+
+    private void armBackgroundMonitorIfNeeded() {
+        if (backgroundMonitorArmed || isFinishing()) return;
+        if (!bgAlertsEnabled || !NotificationHelper.hasNotificationPermission(this)) return;
+        if (!hasAnyActiveBackgroundTask()) return;
+        // Started while Activity is still in foreground (onUserLeaveHint / onPause) to avoid Android 14/15 FGS exception
+        backgroundMonitorArmed = TaskMonitorService.startIfAllowed(this);
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        armBackgroundMonitorIfNeeded();
+    }
 
     @Override
     protected void onStart() {
         super.onStart();
         isForeground = true;
-        if (chatWebView != null) {
-            chatWebView.onResume();
+        backgroundMonitorArmed = false;
+        TaskMonitorService.stop(this);
+
+        WebView active = activeWebView();
+        if (active != null) {
+            active.onResume();
             if (loadingProgress != null && loadingProgress.getVisibility() == View.VISIBLE
-                    && (chatWebView.getProgress() >= 96 || mainFrameError)) {
+                    && (active.getProgress() >= 96 || mainFrameError)) {
                 barHandler.removeCallbacks(progressTimeout);
                 loadingProgress.setVisibility(View.GONE);
             }
         }
+        if (activeTab == TAB_GEMINI && antigravityWebView != null) {
+            updateAntigravityBackgroundState();
+        }
         if (pendingRecoveryUrl != null) {
             String url = pendingRecoveryUrl;
             pendingRecoveryUrl = null;
-            hideStatusOverlay();
-            showSplash();
+            if (activeTab == TAB_GEMINI) {
+                hideStatusOverlay();
+                showSplash();
+            }
             if (chatWebView != null) chatWebView.loadUrl(url);
         }
     }
@@ -665,6 +1102,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         if (chatCookieManager != null) chatCookieManager.flush();
+        armBackgroundMonitorIfNeeded();
         super.onPause();
     }
 
@@ -676,10 +1114,51 @@ public class MainActivity extends Activity {
         barLoop = false;
         barSampling = false;
         if (chatCookieManager != null) chatCookieManager.flush();
-        if (chatWebView != null) {
-            chatWebView.onPause();
+
+        boolean keepMonitoring = backgroundMonitorArmed && (TaskMonitorService.isRunning() || TaskMonitorService.hasActiveVpn(this));
+        if (keepMonitoring) {
+            // Keep active WebView(s) alive for passive WebSocket/SSE & DOM notifications; pause idle ones
+            if (chatWebView != null && !(geminiRunning || geminiNeedsYou)) {
+                chatWebView.onPause();
+            }
+            if (antigravityWebView != null && !isAntigravityBusy()) {
+                antigravityWebView.onPause();
+            }
+        } else {
+            backgroundMonitorArmed = false;
+            TaskMonitorService.stop(this);
+            if (chatWebView != null) chatWebView.onPause();
+            if (antigravityWebView != null) antigravityWebView.onPause();
         }
         super.onStop();
+    }
+
+    @Override
+    public void onMonitorStoppedByVpnOrTask(boolean taskRemoved) {
+        backgroundMonitorArmed = false;
+        if (taskRemoved) {
+            reclaimAntigravityWebView(false);
+            if (chatWebView != null) chatWebView.onPause();
+            finish();
+            return;
+        }
+        if (!isForeground) {
+            if (chatWebView != null) chatWebView.onPause();
+            if (antigravityWebView != null) antigravityWebView.onPause();
+        }
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        // Strictly reclaim ONLY BACKGROUND_IDLE Antigravity instances; NEVER kill BACKGROUND_ACTIVE tasks
+        if (agState == AntigravityState.BACKGROUND_IDLE && !isAntigravityBusy()) {
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+                    || (!isForeground && level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)) {
+                Log.i(TAG, "[onTrimMemory] level=" + level + "; reclaiming idle Antigravity WebView");
+                reclaimAntigravityWebView(false);
+            }
+        }
     }
 
     @Override
@@ -688,6 +1167,10 @@ public class MainActivity extends Activity {
         barHandler.removeCallbacks(barSampler);
         barHandler.removeCallbacks(splashTimeout);
         barHandler.removeCallbacks(progressTimeout);
+        barHandler.removeCallbacks(agIdleReclaimRunnable);
+        TaskMonitorService.setCallback(null);
+        TaskMonitorService.stop(this);
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
             try {
                 getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
@@ -696,8 +1179,9 @@ public class MainActivity extends Activity {
             }
             backInvokedCallback = null;
         }
+        reclaimAntigravityWebView(false);
         if (chatWebView != null) {
-            if (rootContainer != null) rootContainer.removeView(chatWebView);
+            if (webViewHost != null) webViewHost.removeView(chatWebView);
             try {
                 chatWebView.destroy();
             } catch (Exception ignored) {
@@ -711,21 +1195,37 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (intent != null && ACTION_RELOAD.equals(intent.getAction())) {
-            hideStatusOverlay();
-            String cur = chatWebView != null ? chatWebView.getUrl() : null;
-            if (cur != null && cur.startsWith("http")) {
-                chatWebView.stopLoading();
-                chatWebView.loadUrl(cur);
-            } else {
-                startInitialLoad();
-            }
+        if (intent == null) return;
+        if (ACTION_RELOAD.equals(intent.getAction())) {
+            reloadActiveWebView();
             return;
         }
-        if (isAssistIntent(intent) && chatWebView != null) {
-            if (hasLoadedOnce) focusPrompt();
-            else focusPromptPending = true;
+        if (handleRouteIntent(intent)) return;
+        if (isAssistIntent(intent)) {
+            if (activeTab != TAB_GEMINI) switchToTab(TAB_GEMINI);
+            if (chatWebView != null) {
+                if (hasLoadedOnce) focusPrompt();
+                else focusPromptPending = true;
+            }
         }
+    }
+
+    private boolean handleRouteIntent(Intent intent) {
+        if (intent == null) return false;
+        if (ACTION_OPEN_ANTIGRAVITY.equals(intent.getAction())) {
+            switchToTab(TAB_ANTIGRAVITY);
+            return true;
+        }
+        String targetTab = intent.getStringExtra(NotificationHelper.EXTRA_TARGET_TAB);
+        if (NotificationHelper.TAB_ANTIGRAVITY.equals(targetTab)) {
+            switchToTab(TAB_ANTIGRAVITY);
+            return true;
+        }
+        if (NotificationHelper.TAB_GEMINI.equals(targetTab)) {
+            switchToTab(TAB_GEMINI);
+            return true;
+        }
+        return false;
     }
 
     private static boolean isAssistIntent(Intent intent) {
@@ -746,19 +1246,26 @@ public class MainActivity extends Activity {
 
     private int savedBarColor() {
         boolean night = isNight();
-        return getSharedPreferences("gemini_lite", MODE_PRIVATE)
+        return getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getInt(night ? "bar_dark" : "bar_light", night ? 0xFF000000 : 0xFFFAF9F9);
     }
 
-    private void onPageColor(String css) {
+    private void onPageColor(WebView sourceView, String css) {
         int color = parseCssColor(css);
         if (color == 0) return;
+        if (sourceView != null) sourceView.setBackgroundColor(color);
+        if (sourceView == antigravityWebView) {
+            agPageColor = color;
+        } else {
+            geminiPageColor = color;
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putInt(isNight() ? "bar_dark" : "bar_light", color).apply();
+        }
+        if (sourceView != activeWebView()) return;
         pageColor = color;
-        if (chatWebView != null) chatWebView.setBackgroundColor(color);
-        getSharedPreferences("gemini_lite", MODE_PRIVATE).edit()
-                .putInt(isNight() ? "bar_dark" : "bar_light", color).apply();
         applySystemBars(color, navFor(color));
         applyOverlayTheme(color);
+        if (orbitSwitcher != null) orbitSwitcher.applyTheme(color);
         scheduleBarSample();
     }
 
@@ -864,8 +1371,9 @@ public class MainActivity extends Activity {
     }
 
     private void sampleBars() {
-        if (!isForeground || Build.VERSION.SDK_INT < Build.VERSION_CODES.O || chatWebView == null
-                || !chatWebView.isShown() || chatWebView.getWidth() < 16 || chatWebView.getHeight() < 16
+        WebView active = activeWebView();
+        if (!isForeground || Build.VERSION.SDK_INT < Build.VERSION_CODES.O || active == null
+                || !active.isShown() || active.getWidth() < 16 || active.getHeight() < 16
                 || splashVisible || (statusOverlay != null && statusOverlay.getVisibility() == View.VISIBLE)) {
             barLoop = false;
             return;
@@ -876,10 +1384,10 @@ public class MainActivity extends Activity {
         }
         if (barPixel == null) barPixel = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888);
         int[] loc = new int[2];
-        chatWebView.getLocationInWindow(loc);
+        active.getLocationInWindow(loc);
         final int x = loc[0] + 6;
         final int topY = loc[1] + 3;
-        final int bottomY = loc[1] + chatWebView.getHeight() - 3;
+        final int bottomY = loc[1] + active.getHeight() - 3;
         barSampling = true;
         samplePixel(x, topY, top -> {
             if (top == 0) {
@@ -988,14 +1496,25 @@ public class MainActivity extends Activity {
         return super.dispatchKeyEvent(event);
     }
 
-    // Back closes open sidebar/menu/dialog first, then navigates history,
-    // and finally moves the task to background for instant warm resume.
+    // Back routes strictly to active WebView; on Antigravity root, returns to Gemini instead of exiting.
     private void handleBack() {
         if (statusOverlay != null && statusOverlay.getVisibility() == View.VISIBLE) {
             if (hasLoadedOnce && !mainFrameError) {
                 hideStatusOverlay();
+            } else if (activeTab == TAB_ANTIGRAVITY) {
+                hideStatusOverlay();
+                switchToTab(TAB_GEMINI);
             } else {
                 finish();
+            }
+            return;
+        }
+        if (activeTab == TAB_ANTIGRAVITY) {
+            if (antigravityWebView != null && antigravityWebView.canGoBack()
+                    && !"about:blank".equals(antigravityWebView.getUrl())) {
+                antigravityWebView.goBack();
+            } else {
+                switchToTab(TAB_GEMINI);
             }
             return;
         }
@@ -1008,6 +1527,7 @@ public class MainActivity extends Activity {
             if (chatWebView != null && chatWebView.canGoBack() && !"about:blank".equals(chatWebView.getUrl())) {
                 chatWebView.goBack();
             } else if (hasLoadedOnce) {
+                armBackgroundMonitorIfNeeded();
                 moveTaskToBack(true);
             } else {
                 finish();
@@ -1031,7 +1551,7 @@ public class MainActivity extends Activity {
         return GeminiApp.getAsset(this, name);
     }
 
-    private void downloadBlob(String url, String filename, String mimetype) {
+    private void downloadBlob(WebView sourceView, String url, String filename, String mimetype) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             Log.w(TAG, "[downloadBlob] WEB_MESSAGE_LISTENER not supported");
             downloadFailed(new IOException("WebView too old, update it"));
@@ -1043,7 +1563,9 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, STORAGE_PERMISSION_REQUEST_CODE);
             return;
         }
-        if (!url.startsWith("blob:" + GEMINI_ORIGIN + "/")) {
+        boolean isPrimaryOriginBlob = url.startsWith("blob:" + GEMINI_ORIGIN + "/")
+                || url.startsWith("blob:" + ANTIGRAVITY_ORIGIN + "/");
+        if (!isPrimaryOriginBlob) {
             askFrame(url, filename, mimetype);
             return;
         }
@@ -1060,13 +1582,14 @@ public class MainActivity extends Activity {
                 "fr.readAsDataURL(b);})" +
                 ".catch(function(e){post({error:String(e)});});" +
                 "})();";
-        if (chatWebView != null) chatWebView.evaluateJavascript(js, null);
+        WebView target = sourceView != null ? sourceView : activeWebView();
+        if (target != null) target.evaluateJavascript(js, null);
     }
 
     private void onFrameMessage(WebView view, String data, Uri sourceOrigin, androidx.webkit.JavaScriptReplyProxy replyProxy) {
         if (data == null || view == null) return;
         String page = view.getUrl();
-        if (page == null || !page.startsWith(GEMINI_ORIGIN + "/")) return;
+        if (page == null || (!page.startsWith(GEMINI_ORIGIN + "/") && !page.startsWith(ANTIGRAVITY_ORIGIN + "/"))) return;
         if (data.startsWith("{\"hello\"")) {
             frameProxies.put(originKey(String.valueOf(sourceOrigin)), replyProxy);
             return;
@@ -1172,7 +1695,7 @@ public class MainActivity extends Activity {
     private static String blobFilename(String name, String mimetype) {
         name = name.replaceAll("[/\\\\:]", "_");
         if (name.isEmpty() || name.startsWith(".")) {
-            name = "Gemini_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+            name = "GemOrbit_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         }
         String extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimetype);
         if (extension == null && "image/svg+xml".equals(mimetype)) extension = "svg";
@@ -1344,16 +1867,17 @@ public class MainActivity extends Activity {
     @Override
     public void onCreateContextMenu(ContextMenu menu, View v, ContextMenu.ContextMenuInfo menuInfo) {
         super.onCreateContextMenu(menu, v, menuInfo);
-        if (chatWebView == null) return;
-        WebView.HitTestResult result = chatWebView.getHitTestResult();
+        WebView target = (v instanceof WebView) ? (WebView) v : activeWebView();
+        if (target == null) return;
+        WebView.HitTestResult result = target.getHitTestResult();
         if (result.getExtra() != null && result.getType() == IMAGE_TYPE) {
             String url = result.getExtra();
             if (url.startsWith("blob:")) {
-                downloadBlob(url, null, null);
+                downloadBlob(target, url, null, null);
                 return;
             }
             String filename = URLUtil.guessFileName(url, null, "image/jpeg");
-            String ua = chatWebSettings != null ? chatWebSettings.getUserAgentString() : null;
+            String ua = target.getSettings().getUserAgentString();
             enqueueHttpDownload(url, ua, filename);
         }
     }
@@ -1381,8 +1905,20 @@ public class MainActivity extends Activity {
         if (requestCode == STORAGE_PERMISSION_REQUEST_CODE) {
             String[] download = pendingBlobDownload;
             pendingBlobDownload = null;
-            if (granted && download != null) downloadBlob(download[0], download[1], download[2]);
+            if (granted && download != null) downloadBlob(activeWebView(), download[0], download[1], download[2]);
             else Toast.makeText(context, R.string.download_failed, Toast.LENGTH_SHORT).show();
+        }
+        if (requestCode == NOTIF_PERMISSION_REQUEST_CODE) {
+            if (granted) {
+                bgAlertsEnabled = true;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_BG_ALERTS, true).apply();
+                NotificationHelper.ensureChannels(this);
+                Toast.makeText(context, R.string.toast_bg_alerts_enabled, Toast.LENGTH_SHORT).show();
+            } else {
+                bgAlertsEnabled = false;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_BG_ALERTS, false).apply();
+                Toast.makeText(context, R.string.notif_permission_denied, Toast.LENGTH_SHORT).show();
+            }
         }
     }
 }
