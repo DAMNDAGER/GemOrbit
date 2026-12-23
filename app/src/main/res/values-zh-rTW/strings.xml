@@ -18,6 +18,7 @@
     <string name="reset_chat_done">對話已重設</string>
     <string name="mic_permission_denied">麥克風權限遭拒</string>
     <string name="loading_connecting">正在連線至 GemOrbit…</string>
+    <string name="splash_switcher_hint">點擊懸浮圖示切換 · 長按進入設定選單</string>
     <string name="net_error_title">頁面載入失敗</string>
     <string name="net_error_message">請檢查網路或代理節點狀態後重試。</string>
     <string name="net_error_retry">重試</string>

@@ -39,6 +39,9 @@ public class TaskMonitorService extends Service {
     private static volatile boolean running = false;
     private static volatile boolean desiredRunning = false;
     private static int sessionEpoch = 0;
+    private static int pendingAlertId = 0;
+    private static Notification pendingAlertNotif = null;
+    private static int pendingOldAlertId = 0;
     private static WeakReference<Callback> callbackRef = new WeakReference<>(null);
     private static WeakReference<TaskMonitorService> instanceRef = new WeakReference<>(null);
 
@@ -89,6 +92,9 @@ public class TaskMonitorService extends Service {
         synchronized (STATE_LOCK) {
             epoch = ++sessionEpoch;
             desiredRunning = true;
+            pendingAlertId = 0;
+            pendingAlertNotif = null;
+            pendingOldAlertId = 0;
         }
         try {
             Intent intent = new Intent(context, TaskMonitorService.class);
@@ -112,15 +118,27 @@ public class TaskMonitorService extends Service {
 
     /**
      * Seamlessly promotes the live FGS to a fresh high-priority alert notification ID FIRST,
-     * then cancels the old waiting/alert IDs so strictly at most 1 notification exists.
+     * or queues it for immediate foreground attachment if startForegroundService() is still in flight.
+     * Guarantees strictly at most 1 notification in the shade and prevents async onStartCommand()
+     * from overwriting a high-priority approval alert with the slim waiting bar.
      */
-    static boolean promoteAlertNotification(int newAlertId, Notification alertNotif, int oldAlertId) {
+    static boolean promoteOrQueueAlertNotification(int newAlertId, Notification alertNotif, int oldAlertId) {
         final TaskMonitorService svc;
         final int expectedEpoch;
         synchronized (STATE_LOCK) {
+            if (!desiredRunning || alertNotif == null) return false;
             svc = instanceRef.get();
             expectedEpoch = sessionEpoch;
-            if (svc == null || !running || !desiredRunning || alertNotif == null) return false;
+            if (svc == null || !running) {
+                // Service start is still in flight: hand off directly to onStartCommand()
+                pendingAlertId = newAlertId;
+                pendingAlertNotif = alertNotif;
+                pendingOldAlertId = oldAlertId;
+                return true;
+            }
+            pendingAlertId = 0;
+            pendingAlertNotif = null;
+            pendingOldAlertId = 0;
         }
         svc.mainHandler.post(() -> {
             synchronized (STATE_LOCK) {
@@ -136,7 +154,7 @@ public class TaskMonitorService extends Service {
                     if (oldAlertId != newAlertId) nm.cancel(oldAlertId);
                 }
             } catch (Exception e) {
-                Log.w(TAG, "[promoteAlertNotification]", e);
+                Log.w(TAG, "[promoteOrQueueAlertNotification]", e);
             }
         });
         return true;
@@ -149,6 +167,9 @@ public class TaskMonitorService extends Service {
         final TaskMonitorService svc;
         final int expectedEpoch;
         synchronized (STATE_LOCK) {
+            pendingAlertId = 0;
+            pendingAlertNotif = null;
+            pendingOldAlertId = 0;
             svc = instanceRef.get();
             expectedEpoch = sessionEpoch;
             if (svc == null || !running || !desiredRunning) return;
@@ -179,6 +200,9 @@ public class TaskMonitorService extends Service {
             ++sessionEpoch;
             desiredRunning = false;
             running = false;
+            pendingAlertId = 0;
+            pendingAlertNotif = null;
+            pendingOldAlertId = 0;
             svc = instanceRef.get();
             instanceRef.clear();
         }
@@ -229,17 +253,41 @@ public class TaskMonitorService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         int intentEpoch = (intent != null) ? intent.getIntExtra(EXTRA_EPOCH, -1) : -1;
         boolean shouldRun;
+        int queuedAlertId = 0;
+        Notification queuedAlertNotif = null;
+        int queuedOldAlertId = 0;
         synchronized (STATE_LOCK) {
             shouldRun = desiredRunning && (intentEpoch == -1 || intentEpoch == sessionEpoch);
+            if (shouldRun && pendingAlertNotif != null) {
+                queuedAlertId = pendingAlertId;
+                queuedAlertNotif = pendingAlertNotif;
+                queuedOldAlertId = pendingOldAlertId;
+                pendingAlertId = 0;
+                pendingAlertNotif = null;
+                pendingOldAlertId = 0;
+            }
         }
 
         // Android 14/15 requires startForeground() to be called promptly for every startForegroundService()
         // intent, even if we immediately self-stop because the request became stale.
+        // If a high-priority alert was queued while startup was in flight, attach it directly so
+        // strictly 1 notification exists and the slim waiting bar never overwrites the alert.
         try {
-            startForegroundCompat(
-                    NotificationHelper.MONITOR_NOTIFICATION_ID,
-                    NotificationHelper.buildMonitorNotification(this, null)
-            );
+            if (queuedAlertNotif != null) {
+                startForegroundCompat(queuedAlertId, queuedAlertNotif);
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.cancel(NotificationHelper.MONITOR_NOTIFICATION_ID);
+                    if (queuedOldAlertId != 0 && queuedOldAlertId != queuedAlertId) {
+                        nm.cancel(queuedOldAlertId);
+                    }
+                }
+            } else {
+                startForegroundCompat(
+                        NotificationHelper.MONITOR_NOTIFICATION_ID,
+                        NotificationHelper.buildMonitorNotification(this, null)
+                );
+            }
         } catch (Exception e) {
             Log.w(TAG, "[onStartCommand] startForeground failed", e);
             synchronized (STATE_LOCK) {
@@ -333,6 +381,9 @@ public class TaskMonitorService extends Service {
                 ++sessionEpoch;
                 desiredRunning = false;
                 running = false;
+                pendingAlertId = 0;
+                pendingAlertNotif = null;
+                pendingOldAlertId = 0;
             }
             if (instanceRef.get() == this) {
                 instanceRef.clear();

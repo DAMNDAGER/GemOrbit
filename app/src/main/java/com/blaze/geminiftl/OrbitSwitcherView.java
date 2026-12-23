@@ -4,7 +4,6 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.os.Build;
@@ -17,7 +16,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewParent;
-import android.widget.FrameLayout;
+import android.view.animation.OvershootInterpolator;
 
 import androidx.core.view.ViewCompat;
 
@@ -25,9 +24,12 @@ import java.util.Collections;
 
 /**
  * Minimal edge-docked magnetic pill for 0ms Gemini <-> Antigravity switching.
+ * - Renders the exact GemOrbit dual-core emblem (Antigravity arch + nested Gemini sparkle):
+ *   when on Gemini, Gemini is full-color and Antigravity is hollow stroke outline;
+ *   when on Antigravity, Antigravity is full-color and Gemini is hollow stroke outline.
  * - Occupies 0dp of vertical layout height and avoids top bar, bottom input, and back-gesture zones.
  * - Automatically updates ViewCompat.setSystemGestureExclusionRects() (API 29+) after layout and drag.
- * - Auto-tucks and dims after 2.5s of idle; adapts automatically to light/dark OLED pageColor.
+ * - Auto-tucks and dims after 2.6s of idle; adapts automatically to light/dark OLED pageColor.
  */
 public class OrbitSwitcherView extends View {
 
@@ -45,12 +47,12 @@ public class OrbitSwitcherView extends View {
     private static final String KEY_Y_FRAC = "orbit_y_frac";
     private static final long IDLE_TUCK_DELAY_MS = 2600L;
 
+    private final OrbitGlyphRenderer glyphRenderer = new OrbitGlyphRenderer();
     private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint glyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF pillRect = new RectF();
-    private final Path glyphPath = new Path();
+    private final RectF glyphRect = new RectF();
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private Listener listener;
@@ -61,6 +63,7 @@ public class OrbitSwitcherView extends View {
     private float yFraction = 0.21f;
     private boolean tucked = false;
     private boolean tempHidden = false;
+    private boolean splashControlled = false;
     private boolean positionedOnce = false;
 
     private final int pillSizePx;
@@ -96,7 +99,6 @@ public class OrbitSwitcherView extends View {
         bgPaint.setStyle(Paint.Style.FILL);
         borderPaint.setStyle(Paint.Style.STROKE);
         borderPaint.setStrokeWidth(dp(1));
-        glyphPaint.setStyle(Paint.Style.FILL);
         dotPaint.setStyle(Paint.Style.FILL);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -112,18 +114,106 @@ public class OrbitSwitcherView extends View {
         this.listener = listener;
     }
 
+    int getPillSizePx() {
+        return pillSizePx;
+    }
+
+    /**
+     * Computes the exact untucked docked center coordinates in window space
+     * so the splash hero icon can glide seamlessly into this view's exact position.
+     * Requires both this view and its parent to be laid out to prevent flying toward (0, 0).
+     */
+    boolean getDockedCenterInWindow(float[] outWindowXY) {
+        View parent = getParentView();
+        if (parent == null || getWidth() <= 0 || getHeight() <= 0
+                || parent.getWidth() <= 0 || parent.getHeight() <= 0
+                || outWindowXY == null || outWindowXY.length < 2) {
+            return false;
+        }
+        int[] parentLoc = new int[2];
+        parent.getLocationInWindow(parentLoc);
+        float pw = parent.getWidth();
+        float ph = parent.getHeight();
+        float margin = dp(6);
+        float left = dockRight ? (pw - pillSizePx - margin) : margin;
+        float top = clampedY(ph * yFraction);
+        outWindowXY[0] = parentLoc[0] + left + pillSizePx * 0.5f;
+        outWindowXY[1] = parentLoc[1] + top + pillSizePx * 0.5f;
+        return true;
+    }
+
+    /**
+     * Keeps the pill hidden while the launch splash overlay is visible so it never peeks
+     * or auto-tucks before the splash hero icon docks into place.
+     */
+    void setSplashControlled(boolean controlled) {
+        this.splashControlled = controlled;
+        handler.removeCallbacks(tuckRunnable);
+        animate().cancel();
+        if (controlled) {
+            tucked = false;
+            setAlpha(0f);
+            setVisibility(INVISIBLE);
+        } else if (!tempHidden) {
+            setVisibility(VISIBLE);
+            setAlpha(tucked ? 0.42f : 0.96f);
+            updateGestureExclusion();
+            scheduleTuck();
+        }
+    }
+
+    /**
+     * Seamless handoff immediately after the splash hero icon finishes flying to the docked position.
+     */
+    void revealFromSplash() {
+        splashControlled = false;
+        tucked = false;
+        handler.removeCallbacks(tuckRunnable);
+        animate().cancel();
+        View parent = getParentView();
+        if (parent != null && parent.getHeight() > 0) {
+            setTranslationY(clampedY(parent.getHeight() * yFraction));
+            setTranslationX(dockedTranslationX(false));
+        }
+        if (tempHidden) {
+            setVisibility(GONE);
+            setAlpha(0f);
+            return;
+        }
+        setScaleX(1f);
+        setScaleY(1f);
+        setAlpha(0.96f);
+        setVisibility(VISIBLE);
+        updateGestureExclusion();
+        scheduleTuck();
+    }
+
     void setActiveTab(boolean isAntigravity) {
-        if (this.antigravityActive != isAntigravity) {
+        boolean changed = (this.antigravityActive != isAntigravity);
+        if (changed) {
             this.antigravityActive = isAntigravity;
             invalidate();
+            if (!splashControlled && !tempHidden && getVisibility() == VISIBLE) {
+                animate().cancel();
+                setScaleX(0.88f);
+                setScaleY(0.88f);
+                animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(190)
+                        .setInterpolator(new OvershootInterpolator(1.6f))
+                        .start();
+            }
         }
-        wakeUp();
+        if (!splashControlled) {
+            wakeUp();
+        }
     }
 
     void setInactiveBadge(int badge) {
         if (this.inactiveBadge != badge) {
             this.inactiveBadge = badge;
-            if (badge == BADGE_NEEDS_YOU) wakeUp();
+            if (badge == BADGE_NEEDS_YOU && !splashControlled) wakeUp();
             invalidate();
         }
     }
@@ -134,15 +224,15 @@ public class OrbitSwitcherView extends View {
         int b = android.graphics.Color.blue(pageBgColor);
         darkTheme = (r * 299 + g * 587 + b * 114) / 1000 <= 140;
 
-        bgPaint.setColor(darkTheme ? 0xE6282A2C : 0xEBFFFFFF);
-        borderPaint.setColor(darkTheme ? 0x33FFFFFF : 0x220F172A);
-        glyphPaint.setColor(darkTheme ? 0xFFE8EAED : 0xFF1F1F1F);
+        bgPaint.setColor(darkTheme ? 0xED282A2C : 0xF5FFFFFF);
+        borderPaint.setColor(darkTheme ? 0x4DFFFFFF : 0x330F172A);
         invalidate();
     }
 
     void setTemporarilyHidden(boolean hidden) {
         if (this.tempHidden == hidden) return;
         this.tempHidden = hidden;
+        if (splashControlled) return;
         animate().cancel();
         if (hidden) {
             animate().alpha(0f).setDuration(140).withEndAction(() -> setVisibility(GONE)).start();
@@ -153,20 +243,21 @@ public class OrbitSwitcherView extends View {
     }
 
     void wakeUp() {
+        if (splashControlled) return;
         setTucked(false, true);
         scheduleTuck();
     }
 
     private void scheduleTuck() {
         handler.removeCallbacks(tuckRunnable);
-        if (inactiveBadge != BADGE_NEEDS_YOU) {
+        if (!splashControlled && inactiveBadge != BADGE_NEEDS_YOU) {
             handler.postDelayed(tuckRunnable, IDLE_TUCK_DELAY_MS);
         }
     }
 
     private void setTucked(boolean shouldTuck, boolean animate) {
         this.tucked = shouldTuck;
-        if (tempHidden || getWidth() == 0) return;
+        if (tempHidden || splashControlled || getWidth() == 0) return;
         float targetX = dockedTranslationX(shouldTuck);
         float targetAlpha = shouldTuck ? 0.42f : 0.96f;
         animate().cancel();
@@ -224,8 +315,12 @@ public class OrbitSwitcherView extends View {
         if (parent != null && parent.getHeight() > 0 && (!positionedOnce || changed)) {
             positionedOnce = true;
             setTranslationY(clampedY(parent.getHeight() * yFraction));
-            setTucked(tucked, false);
-            scheduleTuck();
+            if (splashControlled) {
+                setTranslationX(dockedTranslationX(false));
+            } else {
+                setTucked(tucked, false);
+                scheduleTuck();
+            }
         }
         updateGestureExclusion();
     }
@@ -243,7 +338,7 @@ public class OrbitSwitcherView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        if (tempHidden) return false;
+        if (tempHidden || splashControlled) return false;
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 handler.removeCallbacks(tuckRunnable);
@@ -324,31 +419,14 @@ public class OrbitSwitcherView extends View {
         canvas.drawRoundRect(pillRect, radius, radius, bgPaint);
         canvas.drawRoundRect(pillRect, radius, radius, borderPaint);
 
-        float cx = getWidth() * 0.5f;
-        float cy = getHeight() * 0.5f;
-        glyphPath.reset();
-        if (antigravityActive) {
-            // Draw minimal Gemini 4-point sparkle (indicates tapping switches back to Gemini)
-            float r = dp(8.5f);
-            glyphPath.moveTo(cx, cy - r);
-            glyphPath.quadTo(cx, cy, cx + r, cy);
-            glyphPath.quadTo(cx, cy, cx, cy + r);
-            glyphPath.quadTo(cx, cy, cx - r, cy);
-            glyphPath.quadTo(cx, cy, cx, cy - r);
-            glyphPath.close();
-            glyphPaint.setColor(darkTheme ? 0xFFA8C7FA : 0xFF1A73E8);
-            canvas.drawPath(glyphPath, glyphPaint);
-        } else {
-            // Draw minimal Antigravity arch (indicates tapping switches to Antigravity)
-            float w = dp(8.2f);
-            float h = dp(8.5f);
-            glyphPath.moveTo(cx - w, cy + h * 0.85f);
-            glyphPath.cubicTo(cx - w * 0.55f, cy - h * 1.05f, cx + w * 0.55f, cy - h * 1.05f, cx + w, cy + h * 0.85f);
-            glyphPath.cubicTo(cx + w * 0.45f, cy + h * 0.15f, cx - w * 0.45f, cy + h * 0.15f, cx - w, cy + h * 0.85f);
-            glyphPath.close();
-            glyphPaint.setColor(darkTheme ? 0xFFE8EAED : 0xFF202124);
-            canvas.drawPath(glyphPath, glyphPaint);
-        }
+        // Draw the dual-core emblem matching ic_launcher_foreground.png:
+        // Active tab part = full 4-color gradient; inactive tab part = hollow crisp outline stroke.
+        float inset = getWidth() * 0.18f;
+        glyphRect.set(inset, inset, getWidth() - inset, getHeight() - inset);
+        int mode = antigravityActive
+                ? OrbitGlyphRenderer.MODE_ANTIGRAVITY_ACTIVE
+                : OrbitGlyphRenderer.MODE_GEMINI_ACTIVE;
+        glyphRenderer.draw(canvas, glyphRect, mode, darkTheme, dp(1.35f));
 
         // Draw subtle status dot if the inactive background tab is running or waiting for approval
         if (inactiveBadge != BADGE_NONE) {

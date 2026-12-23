@@ -207,15 +207,15 @@ final class NotificationHelper {
             pendingAlertPostRunnable = null;
         }
 
-        boolean bindToFgs = keepServiceAlive && TaskMonitorService.isRunning();
         Notification notif = buildAlertNotification(
-                context, normTab, displayTitle, displayBody, bindToFgs);
+                context, normTab, displayTitle, displayBody, keepServiceAlive);
 
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (bindToFgs) {
-            // Another tab is still running: promote the live FGS slot to the alert notification FIRST
-            boolean promoted = TaskMonitorService.promoteAlertNotification(newAlertId, notif, oldAlertId);
-            if (!promoted && nm != null) {
+        if (keepServiceAlive) {
+            // Another tab is still running: promote live FGS OR queue for in-flight onStartCommand()
+            // so the slim waiting bar can never overwrite this alert or create a second notification.
+            boolean handledByFgs = TaskMonitorService.promoteOrQueueAlertNotification(newAlertId, notif, oldAlertId);
+            if (!handledByFgs && nm != null) {
                 nm.cancel(MONITOR_NOTIFICATION_ID);
                 nm.cancel(oldAlertId);
                 nm.notify(newAlertId, notif);

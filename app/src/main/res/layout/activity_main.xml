@@ -34,38 +34,73 @@
         android:progress="0"
         android:visibility="gone" />
 
-    <!-- Native cold-start skeleton overlay (auto-matches light/dark OLED surface) -->
+    <!-- Native cold-start splash overlay (waits for ready UI, then hero icon glides & docks into switcher) -->
     <FrameLayout
         android:id="@+id/splashOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:clickable="false"
+        android:clipChildren="false"
+        android:clipToPadding="false"
         android:focusable="false"
         android:visibility="gone">
 
+        <View
+            android:id="@+id/splashBackdrop"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
         <LinearLayout
+            android:id="@+id/splashContentGroup"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center"
+            android:clipChildren="false"
+            android:clipToPadding="false"
             android:gravity="center"
-            android:orientation="vertical">
+            android:orientation="vertical"
+            android:paddingStart="24dp"
+            android:paddingEnd="24dp">
 
-            <TextView
-                android:id="@+id/splashTitle"
+            <com.blaze.geminiftl.OrbitSplashIconView
+                android:id="@+id/splashHeroIcon"
+                android:layout_width="72dp"
+                android:layout_height="72dp"
+                android:layout_marginBottom="14dp" />
+
+            <LinearLayout
+                android:id="@+id/splashTextGroup"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:letterSpacing="0.02"
-                android:text="GemOrbit"
-                android:textSize="26sp"
-                android:textStyle="bold" />
+                android:gravity="center"
+                android:orientation="vertical">
 
-            <TextView
-                android:id="@+id/splashSubtitle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="@string/loading_connecting"
-                android:textSize="13sp" />
+                <TextView
+                    android:id="@+id/splashTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:letterSpacing="0.02"
+                    android:text="GemOrbit"
+                    android:textSize="26sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/splashSubtitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/loading_connecting"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/splashHint"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:gravity="center"
+                    android:text="@string/splash_switcher_hint"
+                    android:textSize="12sp" />
+            </LinearLayout>
         </LinearLayout>
 
         <View

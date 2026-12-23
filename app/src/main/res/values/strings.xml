@@ -19,6 +19,7 @@
     <string name="reset_chat_done">Chat reset</string>
     <string name="mic_permission_denied">Microphone permission denied</string>
     <string name="loading_connecting">Connecting to GemOrbit…</string>
+    <string name="splash_switcher_hint">Tap floating icon to switch · Long-press for menu</string>
     <string name="net_error_title">Failed to load page</string>
     <string name="net_error_message">Check your network or proxy connection and try again.</string>
     <string name="net_error_retry">Retry</string>

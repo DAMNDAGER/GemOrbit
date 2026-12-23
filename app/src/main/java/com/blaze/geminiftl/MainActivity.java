@@ -16,6 +16,9 @@ package com.blaze.geminiftl;
 import static android.webkit.WebView.HitTestResult.IMAGE_TYPE;
 
 import android.Manifest;
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.DownloadManager;
@@ -46,6 +49,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.PathInterpolator;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.MimeTypeMap;
@@ -110,6 +115,8 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private static final long AG_IDLE_RECLAIM_MS = 15 * 60 * 1000L; // 15 minutes idle auto-reclaim
     private static final long AG_LOW_MEM_MIN_IDLE_MS = 3 * 60 * 1000L; // Avoid reclaiming on transient low-mem trims
     private static final long SEND_PENDING_GRACE_MS = 12_000L; // Short grace window for instant swipe-home after Send
+    private static final long SPLASH_FALLBACK_TIMEOUT_MS = 10_000L; // Safety cap while waiting for Gemini DOM readiness
+    private static final long SPLASH_READY_POLL_MS = 180L;
 
     private enum AntigravityState {
         DESTROYED,
@@ -188,11 +195,15 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private long geminiSendPendingUntilMs = 0L;
     private long agSendPendingUntilMs = 0L;
 
-    // Native cold-start skeleton, thin progress bar, and error overlays
+    // Native cold-start splash, thin progress bar, and error overlays
     private ProgressBar loadingProgress;
     private View splashOverlay;
+    private View splashBackdrop;
+    private OrbitSplashIconView splashHeroIcon;
+    private View splashTextGroup;
     private TextView splashTitle;
     private TextView splashSubtitle;
+    private TextView splashHint;
     private View splashPromptBar;
     private View statusOverlay;
     private TextView statusTitle;
@@ -206,6 +217,10 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private boolean hasLoadedOnce = false;
     private boolean mainFrameError = false;
     private boolean splashVisible = false;
+    private boolean splashDismissing = false;
+    private boolean splashReadyProbeActive = false;
+    private ValueAnimator splashMorphAnimator = null;
+    private int tabTransitionEpoch = 0;
     private String lastGeminiUrl = null;
     private String failedUrl = null;
     private String pendingRecoveryUrl = null;
@@ -216,7 +231,8 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private final android.os.Handler barHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable barSampler = this::sampleBars;
     private final Runnable barStartDebounce = this::scheduleBarSample;
-    private final Runnable splashTimeout = this::dismissSplash;
+    private final Runnable splashTimeout = () -> dismissSplash(true);
+    private final Runnable splashReadyProbeRunnable = this::pollSplashPageReady;
     private final Runnable progressTimeout = () -> {
         if (loadingProgress != null) loadingProgress.setVisibility(View.GONE);
     };
@@ -324,8 +340,12 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         orbitSwitcher = findViewById(R.id.orbitSwitcher);
         loadingProgress = findViewById(R.id.loadingProgress);
         splashOverlay = findViewById(R.id.splashOverlay);
+        splashBackdrop = findViewById(R.id.splashBackdrop);
+        splashHeroIcon = findViewById(R.id.splashHeroIcon);
+        splashTextGroup = findViewById(R.id.splashTextGroup);
         splashTitle = findViewById(R.id.splashTitle);
         splashSubtitle = findViewById(R.id.splashSubtitle);
+        splashHint = findViewById(R.id.splashHint);
         splashPromptBar = findViewById(R.id.splashPromptBar);
         statusOverlay = findViewById(R.id.statusOverlay);
         statusTitle = findViewById(R.id.statusTitle);
@@ -357,7 +377,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             orbitSwitcher.setListener(new OrbitSwitcherView.Listener() {
                 @Override
                 public void onSwitchTab() {
-                    switchToTab(activeTab == TAB_GEMINI ? TAB_ANTIGRAVITY : TAB_GEMINI);
+                    switchToTab(activeTab == TAB_GEMINI ? TAB_ANTIGRAVITY : TAB_GEMINI, true);
                 }
 
                 @Override
@@ -386,7 +406,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
 
         focusPromptPending = isAssistIntent(getIntent());
         startInitialLoad();
-        handleRouteIntent(getIntent());
+        handleRouteIntent(getIntent(), false);
     }
 
     private WebView activeWebView() {
@@ -468,13 +488,13 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                         loadingProgress.setProgress(Math.max(8, newProgress));
                     }
                 }
-                if (splashVisible) {
+                if (splashVisible && !splashDismissing) {
                     String currentUrl = view != null ? view.getUrl() : null;
                     // Never cover Google sign-in / OAuth / 2FA pages
                     if (currentUrl != null && !isAppOriginUrl(currentUrl)) {
-                        dismissSplash();
-                    } else if (newProgress >= 85) {
-                        dismissSplash();
+                        dismissSplash(false);
+                    } else if (newProgress >= 90) {
+                        startSplashReadyProbe();
                     }
                 }
             }
@@ -547,28 +567,47 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
-                if (url != null && !url.equals("about:blank")) {
+                if (url != null && (url.startsWith("https://") || url.startsWith("http://"))) {
+                    // Silent reset on real HTTP(S) main-frame navigation/reload: cancel pending done timers
+                    // and clear stale states without emitting false completion alerts.
                     if (tab == TAB_GEMINI) {
                         lastGeminiUrl = url;
+                        geminiRunning = false;
+                        geminiNeedsYou = false;
+                        geminiSendPendingUntilMs = 0L;
+                        barHandler.removeCallbacks(geminiDoneDebounceRunnable);
                     } else if (tab == TAB_ANTIGRAVITY) {
+                        agTopRemoteControl = false;
+                        agTopRunning = false;
+                        agTopWaiting = false;
+                        agTopNeedsYou = false;
+                        agTopTransportActive = false;
+                        agTopApproval = null;
                         agSubRemoteControl = false;
                         agSubRunning = false;
                         agSubWaiting = false;
                         agSubNeedsYou = false;
                         agSubTransportActive = false;
                         agSubApproval = null;
+                        agSendPendingUntilMs = 0L;
+                        lastNotifiedApprovalKey = "";
+                        barHandler.removeCallbacks(agDoneDebounceRunnable);
                         mergeAntigravityState();
                         if (isResumableAntigravityUrl(url)) {
                             lastAntigravityUrl = url;
                         }
                     }
+                    if (geminiSendPendingUntilMs == 0L && agSendPendingUntilMs == 0L) {
+                        barHandler.removeCallbacks(sendPendingTimeoutRunnable);
+                    }
+                    updateSwitcherBadge();
                 }
                 Diagnostics.pageStarted(url);
                 if (view != activeWebView()) return;
 
                 mainFrameError = false;
                 if (url != null && !isAppOriginUrl(url)) {
-                    dismissSplash();
+                    dismissSplash(false);
                 }
                 if (loadingProgress != null) {
                     loadingProgress.setVisibility(View.VISIBLE);
@@ -587,7 +626,13 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
 
                 barHandler.removeCallbacks(progressTimeout);
                 if (loadingProgress != null) loadingProgress.setVisibility(View.GONE);
-                dismissSplash();
+                if (splashVisible && !splashDismissing) {
+                    if (mainFrameError || (url != null && !isAppOriginUrl(url))) {
+                        dismissSplash(false);
+                    } else {
+                        startSplashReadyProbe();
+                    }
+                }
                 if (!mainFrameError) {
                     hasLoadedOnce = true;
                     failedUrl = null;
@@ -612,7 +657,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                 mainFrameError = true;
                 failedUrl = request.getUrl() != null ? request.getUrl().toString()
                         : (tab == TAB_ANTIGRAVITY ? ANTIGRAVITY_URL : initialGeminiUrl());
-                dismissSplash();
+                dismissSplash(false);
                 barHandler.removeCallbacks(progressTimeout);
                 if (loadingProgress != null) loadingProgress.setVisibility(View.GONE);
                 showErrorOverlay(desc);
@@ -625,7 +670,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                 if (view == antigravityWebView) {
                     reclaimAntigravityWebView(false);
                     if (activeTab == TAB_ANTIGRAVITY && isForeground) {
-                        switchToTab(TAB_ANTIGRAVITY);
+                        switchToTab(TAB_ANTIGRAVITY, false);
                     }
                     return true;
                 }
@@ -745,9 +790,14 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     // ---- Dual WebView switching & smart memory reclamation
 
     private void switchToTab(int targetTab) {
+        switchToTab(targetTab, !splashVisible && isForeground);
+    }
+
+    private void switchToTab(int targetTab, boolean animate) {
+        int prevTab = activeTab;
+        boolean newlyCreated = false;
         if (targetTab == TAB_ANTIGRAVITY) {
             barHandler.removeCallbacks(agIdleReclaimRunnable);
-            boolean newlyCreated = false;
             if (antigravityWebView == null) {
                 antigravityWebView = new WebView(this);
                 antigravityWebView.setLayoutParams(new FrameLayout.LayoutParams(
@@ -762,8 +812,6 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             hideStatusOverlay();
 
             if (chatWebView != null) {
-                // Use INVISIBLE instead of GONE so background WebView keeps valid layout geometry for DOM observers
-                chatWebView.setVisibility(View.INVISIBLE);
                 syncWebViewBgFlag(chatWebView, true);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     boolean gemActive = geminiRunning || geminiNeedsYou || isGeminiSendPending();
@@ -772,7 +820,6 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                             false);
                 }
             }
-            antigravityWebView.setVisibility(View.VISIBLE);
             antigravityWebView.onResume();
             syncWebViewBgFlag(antigravityWebView, false);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -786,12 +833,12 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                 antigravityWebView.loadUrl(url);
             }
 
+            applyTabVisibilityTransition(antigravityWebView, chatWebView, animate && prevTab != targetTab, true);
             pageColor = agPageColor;
         } else {
             activeTab = TAB_GEMINI;
             hideStatusOverlay();
             if (chatWebView != null) {
-                chatWebView.setVisibility(View.VISIBLE);
                 chatWebView.onResume();
                 syncWebViewBgFlag(chatWebView, false);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -799,11 +846,10 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                 }
             }
             if (antigravityWebView != null) {
-                // Use INVISIBLE instead of GONE so background Antigravity keeps valid viewport geometry
-                antigravityWebView.setVisibility(View.INVISIBLE);
                 syncWebViewBgFlag(antigravityWebView, true);
                 updateAntigravityBackgroundState();
             }
+            applyTabVisibilityTransition(chatWebView, antigravityWebView, animate && prevTab != targetTab, false);
             pageColor = geminiPageColor;
         }
 
@@ -815,6 +861,63 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         }
         updateSwitcherBadge();
         scheduleBarSample();
+    }
+
+    private void applyTabVisibilityTransition(WebView entering, WebView leaving, boolean animate, boolean toRight) {
+        final int transitionEpoch = ++tabTransitionEpoch;
+        if (entering != null) entering.animate().cancel();
+        if (leaving != null) leaving.animate().cancel();
+
+        if (!animate || entering == null || leaving == null || entering == leaving) {
+            if (leaving != null && leaving != entering) {
+                // Keep INVISIBLE instead of GONE so background WebView retains valid viewport geometry for DOM observers
+                leaving.setVisibility(View.INVISIBLE);
+                leaving.setTranslationX(0f);
+                leaving.setAlpha(1f);
+            }
+            if (entering != null) {
+                entering.setVisibility(View.VISIBLE);
+                entering.setTranslationX(0f);
+                entering.setAlpha(1f);
+                entering.bringToFront();
+            }
+            return;
+        }
+
+        float enterStart = dp(toRight ? 22 : -22);
+        float leaveEnd = dp(toRight ? -16 : 16);
+        PathInterpolator interp = new PathInterpolator(0.2f, 0f, 0f, 1f);
+
+        leaving.setVisibility(View.VISIBLE);
+        leaving.setTranslationX(0f);
+        leaving.setAlpha(1f);
+
+        entering.setVisibility(View.VISIBLE);
+        entering.bringToFront();
+        entering.setTranslationX(enterStart);
+        entering.setAlpha(0f);
+
+        entering.animate()
+                .translationX(0f)
+                .alpha(1f)
+                .setDuration(210L)
+                .setInterpolator(interp)
+                .start();
+
+        leaving.animate()
+                .translationX(leaveEnd)
+                .alpha(0f)
+                .setDuration(190L)
+                .setInterpolator(interp)
+                .withEndAction(() -> {
+                    if (transitionEpoch != tabTransitionEpoch) return;
+                    if (leaving != activeWebView()) {
+                        leaving.setVisibility(View.INVISIBLE);
+                    }
+                    leaving.setTranslationX(0f);
+                    leaving.setAlpha(1f);
+                })
+                .start();
     }
 
     private void updateAntigravityBackgroundState() {
@@ -870,6 +973,9 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         if (activeTab == TAB_ANTIGRAVITY) {
             activeTab = TAB_GEMINI;
             if (chatWebView != null) {
+                chatWebView.animate().cancel();
+                chatWebView.setTranslationX(0f);
+                chatWebView.setAlpha(1f);
                 chatWebView.setVisibility(View.VISIBLE);
                 chatWebView.onResume();
                 syncWebViewBgFlag(chatWebView, false);
@@ -884,6 +990,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         }
         if (webViewHost != null) webViewHost.removeView(antigravityWebView);
         try {
+            antigravityWebView.animate().cancel();
             antigravityWebView.stopLoading();
             antigravityWebView.loadUrl("about:blank");
             antigravityWebView.removeAllViews();
@@ -1373,33 +1480,220 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         }
     }
 
-    // ---- Native splash skeleton & network-error overlay
+    // ---- Native splash overlay, DOM readiness probe, and hero-icon shrink-and-dock morph animation
 
     private void showSplash() {
         if (splashOverlay == null) return;
+        cancelSplashAnimations();
         splashVisible = true;
-        splashOverlay.animate().cancel();
+        splashDismissing = false;
+        splashReadyProbeActive = false;
+
+        if (orbitSwitcher != null) {
+            orbitSwitcher.setSplashControlled(true);
+        }
+
         splashOverlay.setAlpha(1f);
         splashOverlay.setVisibility(View.VISIBLE);
+        if (splashBackdrop != null) splashBackdrop.setAlpha(1f);
+        if (splashTextGroup != null) {
+            splashTextGroup.setAlpha(1f);
+            splashTextGroup.setTranslationY(0f);
+        }
+        if (splashPromptBar != null) splashPromptBar.setAlpha(1f);
+        if (splashHeroIcon != null) {
+            splashHeroIcon.resetForSplash();
+            splashHeroIcon.setScaleX(0.90f);
+            splashHeroIcon.setScaleY(0.90f);
+            splashHeroIcon.setAlpha(0f);
+            splashHeroIcon.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .setDuration(260L)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .start();
+        }
         barHandler.removeCallbacks(splashTimeout);
-        barHandler.postDelayed(splashTimeout, 4500);
+        barHandler.postDelayed(splashTimeout, SPLASH_FALLBACK_TIMEOUT_MS);
     }
 
-    private void dismissSplash() {
+    private void cancelSplashAnimations() {
+        barHandler.removeCallbacks(splashReadyProbeRunnable);
+        if (splashMorphAnimator != null) {
+            splashMorphAnimator.cancel();
+            splashMorphAnimator = null;
+        }
+        if (splashOverlay != null) splashOverlay.animate().cancel();
+        if (splashBackdrop != null) splashBackdrop.animate().cancel();
+        if (splashTextGroup != null) splashTextGroup.animate().cancel();
+        if (splashPromptBar != null) splashPromptBar.animate().cancel();
+        if (splashHeroIcon != null) splashHeroIcon.animate().cancel();
+    }
+
+    private void startSplashReadyProbe() {
+        if (!splashVisible || splashDismissing || splashReadyProbeActive) return;
+        splashReadyProbeActive = true;
+        barHandler.removeCallbacks(splashReadyProbeRunnable);
+        barHandler.post(splashReadyProbeRunnable);
+    }
+
+    private void pollSplashPageReady() {
+        if (!splashVisible || splashDismissing) {
+            splashReadyProbeActive = false;
+            return;
+        }
+        WebView active = activeWebView();
+        if (active == null) {
+            dismissSplash(true);
+            return;
+        }
+        String url = active.getUrl();
+        if (url != null && !isAppOriginUrl(url)) {
+            dismissSplash(false);
+            return;
+        }
+        String probeJs = (activeTab == TAB_ANTIGRAVITY)
+                ? "(function(){try{if(document.readyState!=='complete')return false;"
+                + "if(document.querySelector('iframe,textarea,[contenteditable=\"true\"],button'))return true;"
+                + "return !!(document.body&&document.body.innerText&&document.body.innerText.trim().length>12);"
+                + "}catch(e){return false;}})()"
+                : "(function(){try{if(document.readyState!=='complete')return false;"
+                + "var el=document.querySelector('rich-textarea,.ql-editor,[contenteditable=\"true\"],input-area-v2,chat-window');"
+                + "if(!el)return false;var r=el.getBoundingClientRect();"
+                + "return r.width>40&&r.height>20;}catch(e){return false;}})()";
+
+        try {
+            active.evaluateJavascript(probeJs, value -> {
+                if (!splashVisible || splashDismissing) return;
+                if ("true".equals(value)) {
+                    splashReadyProbeActive = false;
+                    // Brief 90ms beat so Chromium finishes compositing the interactive page before morphing
+                    barHandler.postDelayed(() -> dismissSplash(true), 90L);
+                } else {
+                    barHandler.postDelayed(splashReadyProbeRunnable, SPLASH_READY_POLL_MS);
+                }
+            });
+        } catch (Exception e) {
+            barHandler.postDelayed(splashReadyProbeRunnable, SPLASH_READY_POLL_MS);
+        }
+    }
+
+    private void dismissSplash(boolean animateToSwitcher) {
         barHandler.removeCallbacks(splashTimeout);
-        if (!splashVisible || splashOverlay == null) return;
+        barHandler.removeCallbacks(splashReadyProbeRunnable);
+        splashReadyProbeActive = false;
+        if (!splashVisible || splashDismissing || splashOverlay == null) return;
+        splashDismissing = true;
         splashVisible = false;
-        if (splashOverlay.getVisibility() != View.VISIBLE) return;
-        splashOverlay.animate()
-                .alpha(0f)
-                .setDuration(150)
-                .withEndAction(() -> {
-                    if (!splashVisible && splashOverlay != null) {
-                        splashOverlay.setVisibility(View.GONE);
-                        splashOverlay.setAlpha(1f);
+
+        if (splashOverlay.getVisibility() != View.VISIBLE) {
+            splashDismissing = false;
+            if (orbitSwitcher != null) orbitSwitcher.revealFromSplash();
+            return;
+        }
+
+        float[] targetWindowCenter = new float[2];
+        boolean canMorph = animateToSwitcher
+                && splashHeroIcon != null
+                && orbitSwitcher != null
+                && splashHeroIcon.getWidth() > 0
+                && splashHeroIcon.getHeight() > 0
+                && orbitSwitcher.getDockedCenterInWindow(targetWindowCenter);
+
+        if (!canMorph) {
+            splashOverlay.animate().cancel();
+            splashOverlay.animate()
+                    .alpha(0f)
+                    .setDuration(150L)
+                    .withEndAction(() -> {
+                        splashDismissing = false;
+                        if (!splashVisible && splashOverlay != null) {
+                            splashOverlay.setVisibility(View.GONE);
+                            splashOverlay.setAlpha(1f);
+                        }
+                        if (orbitSwitcher != null) {
+                            orbitSwitcher.setActiveTab(activeTab == TAB_ANTIGRAVITY);
+                            orbitSwitcher.revealFromSplash();
+                        }
+                        scheduleBarSample();
+                    })
+                    .start();
+            return;
+        }
+
+        // Compute both start and target centers in window coordinates for pixel-accurate docking
+        int[] heroLoc = new int[2];
+        splashHeroIcon.getLocationInWindow(heroLoc);
+        float startCenterX = heroLoc[0] + splashHeroIcon.getWidth() * 0.5f;
+        float startCenterY = heroLoc[1] + splashHeroIcon.getHeight() * 0.5f;
+
+        final float dx = targetWindowCenter[0] - startCenterX;
+        final float dy = targetWindowCenter[1] - startCenterY;
+        final float targetScale = orbitSwitcher.getPillSizePx() / (float) Math.max(1, splashHeroIcon.getWidth());
+        final int targetMode = (activeTab == TAB_ANTIGRAVITY)
+                ? OrbitGlyphRenderer.MODE_ANTIGRAVITY_ACTIVE
+                : OrbitGlyphRenderer.MODE_GEMINI_ACTIVE;
+
+        splashHeroIcon.animate().cancel();
+        splashHeroIcon.setAlpha(1f);
+        splashHeroIcon.setScaleX(1f);
+        splashHeroIcon.setScaleY(1f);
+
+        // Softly fade backdrop, text, hint, and bottom prompt skeleton while the hero icon glides to the edge
+        if (splashBackdrop != null) {
+            splashBackdrop.animate().alpha(0f).setDuration(240L).start();
+        }
+        if (splashTextGroup != null) {
+            splashTextGroup.animate().alpha(0f).translationY(dp(10)).setDuration(200L).start();
+        }
+        if (splashPromptBar != null) {
+            splashPromptBar.animate().alpha(0f).setDuration(180L).start();
+        }
+
+        ValueAnimator morph = ValueAnimator.ofFloat(0f, 1f);
+        morph.setDuration(420L);
+        morph.setInterpolator(new PathInterpolator(0.22f, 1f, 0.36f, 1f));
+        morph.addUpdateListener(anim -> {
+            if (splashHeroIcon == null) return;
+            float p = (float) anim.getAnimatedValue();
+            float scale = 1f + (targetScale - 1f) * p;
+            splashHeroIcon.setTranslationX(dx * p);
+            splashHeroIcon.setTranslationY(dy * p);
+            splashHeroIcon.setScaleX(scale);
+            splashHeroIcon.setScaleY(scale);
+            float pillP = Math.max(0f, Math.min(1f, (p - 0.22f) / 0.68f));
+            splashHeroIcon.setPillBackdropProgress(pillP);
+            if (p >= 0.55f) {
+                splashHeroIcon.setGlyphMode(targetMode);
+            }
+        });
+        morph.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                splashMorphAnimator = null;
+                splashDismissing = false;
+                // Hand off to the real OrbitSwitcherView BEFORE hiding splashOverlay for zero flicker
+                if (orbitSwitcher != null) {
+                    orbitSwitcher.setActiveTab(activeTab == TAB_ANTIGRAVITY);
+                    orbitSwitcher.revealFromSplash();
+                }
+                if (!splashVisible && splashOverlay != null) {
+                    splashOverlay.setVisibility(View.GONE);
+                    splashOverlay.setAlpha(1f);
+                    if (splashBackdrop != null) splashBackdrop.setAlpha(1f);
+                    if (splashTextGroup != null) {
+                        splashTextGroup.setAlpha(1f);
+                        splashTextGroup.setTranslationY(0f);
                     }
-                })
-                .start();
+                    if (splashPromptBar != null) splashPromptBar.setAlpha(1f);
+                    if (splashHeroIcon != null) splashHeroIcon.resetForSplash();
+                }
+                scheduleBarSample();
+            }
+        });
+        splashMorphAnimator = morph;
+        morph.start();
     }
 
     private void showErrorOverlay(String detail) {
@@ -1421,15 +1715,18 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         boolean light = isLight(bg);
         int fg = light ? 0xFF1A1C1E : 0xFFE8EAED;
         int muted = light ? 0xFF5F6368 : 0xFF9AA0A6;
+        int hintColor = light ? 0xFF70757A : 0xFF8A9096;
         int pillBg = light ? 0xFFE9EEF6 : 0xFF1E1F20;
         int primaryBg = light ? 0xFF1A73E8 : 0xFF8AB4F8;
         int primaryFg = light ? 0xFFFFFFFF : 0xFF0B192C;
         int secondaryBg = light ? 0xFFE8EAED : 0xFF2D2E30;
 
-        if (splashOverlay != null) splashOverlay.setBackgroundColor(bg);
+        if (splashBackdrop != null) splashBackdrop.setBackgroundColor(bg);
+        if (splashHeroIcon != null) splashHeroIcon.applyTheme(bg);
         if (statusOverlay != null) statusOverlay.setBackgroundColor(bg);
         if (splashTitle != null) splashTitle.setTextColor(fg);
         if (splashSubtitle != null) splashSubtitle.setTextColor(muted);
+        if (splashHint != null) splashHint.setTextColor(hintColor);
         if (statusTitle != null) statusTitle.setTextColor(fg);
         if (statusMessage != null) statusMessage.setTextColor(muted);
 
@@ -1520,6 +1817,11 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         super.onResume();
         isForeground = true;
         leavingToBackground = false;
+        // Also stop FGS here in case a translucent system dialog triggered onPause() -> onResume() without onStart()
+        if (TaskMonitorService.isRunning() || backgroundMonitorArmed) {
+            TaskMonitorService.stopImmediately(this);
+        }
+        NotificationHelper.cancelAllAlerts(this);
         backgroundMonitorArmed = false;
         barHandler.removeCallbacks(geminiDoneDebounceRunnable);
         barHandler.removeCallbacks(agDoneDebounceRunnable);
@@ -1630,6 +1932,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
 
     @Override
     protected void onDestroy() {
+        cancelSplashAnimations();
         barHandler.removeCallbacks(barStartDebounce);
         barHandler.removeCallbacks(barSampler);
         barHandler.removeCallbacks(splashTimeout);
@@ -1672,7 +1975,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             reloadActiveWebView();
             return;
         }
-        if (handleRouteIntent(intent)) return;
+        if (handleRouteIntent(intent, true)) return;
         if (isAssistIntent(intent)) {
             if (activeTab != TAB_GEMINI) switchToTab(TAB_GEMINI);
             if (chatWebView != null) {
@@ -1682,19 +1985,19 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         }
     }
 
-    private boolean handleRouteIntent(Intent intent) {
+    private boolean handleRouteIntent(Intent intent, boolean animate) {
         if (intent == null) return false;
         if (ACTION_OPEN_ANTIGRAVITY.equals(intent.getAction())) {
-            switchToTab(TAB_ANTIGRAVITY);
+            switchToTab(TAB_ANTIGRAVITY, animate);
             return true;
         }
         String targetTab = intent.getStringExtra(NotificationHelper.EXTRA_TARGET_TAB);
         if (NotificationHelper.TAB_ANTIGRAVITY.equals(targetTab)) {
-            switchToTab(TAB_ANTIGRAVITY);
+            switchToTab(TAB_ANTIGRAVITY, animate);
             return true;
         }
         if (NotificationHelper.TAB_GEMINI.equals(targetTab)) {
-            switchToTab(TAB_GEMINI);
+            switchToTab(TAB_GEMINI, animate);
             return true;
         }
         return false;
@@ -1846,7 +2149,8 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         WebView active = activeWebView();
         if (!isForeground || Build.VERSION.SDK_INT < Build.VERSION_CODES.O || active == null
                 || !active.isShown() || active.getWidth() < 16 || active.getHeight() < 16
-                || splashVisible || (statusOverlay != null && statusOverlay.getVisibility() == View.VISIBLE)) {
+                || splashVisible || splashDismissing
+                || (statusOverlay != null && statusOverlay.getVisibility() == View.VISIBLE)) {
             barLoop = false;
             return;
         }
