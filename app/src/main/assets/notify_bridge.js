@@ -90,6 +90,9 @@
   var lastNeedsYou = false;
   var lastSnippet = '';
   var scanTimer = 0;
+  var sendIntentPending = false;
+  var sendBaselineCount = 0;
+  var sendBaselineLen = 0;
 
   function isVisible(el) {
     if (!el || !el.isConnected) return false;
@@ -107,7 +110,14 @@
     return !!(document.hidden || window.__gemOrbitBg);
   }
 
-  function inspectGemini() {
+  function geminiResponseMetrics() {
+    var nodes = document.querySelectorAll('model-response');
+    var count = nodes.length;
+    var lastLen = count > 0 ? norm(nodes[count - 1].textContent).length : 0;
+    return { count: count, lastLen: lastLen };
+  }
+
+  function inspectGemini(forcePost) {
     if (!document.body) return;
     var running = false;
     var needsYou = false;
@@ -115,13 +125,13 @@
 
     // 1. Check stop-generating / active streaming button
     var stopBtns = document.querySelectorAll(
-      'button[aria-label*="Stop" i],button[aria-label*="停止"],button[data-test-id*="stop" i],.stop-icon,button.stop'
+      'button[aria-label*="Stop" i],button[aria-label*="停止"],button[data-test-id*="stop" i],button.send-button.stop,.stop-icon,button.stop,mat-icon[fonticon="stop"]'
     );
     for (var i = 0; i < stopBtns.length; i++) {
       var b = stopBtns[i];
       if (!isVisible(b) || b.disabled) continue;
       var lbl = norm(b.getAttribute('aria-label')) + ' ' + norm(b.textContent);
-      if (!lbl || RE_STOP_BTN.test(lbl) || b.matches('.stop-icon,button.stop,[data-test-id*="stop" i]')) {
+      if (!lbl || RE_STOP_BTN.test(lbl) || b.matches('.stop-icon,button.stop,button.send-button.stop,[data-test-id*="stop" i],mat-icon[fonticon="stop"]')) {
         running = true;
         break;
       }
@@ -155,7 +165,19 @@
       }
     }
 
-    if (running !== lastRunning || needsYou !== lastNeedsYou || (needsYou && snippet !== lastSnippet)) {
+    if (running || needsYou) {
+      sendIntentPending = false;
+    } else if (sendIntentPending && (Date.now() - lastSendIntentTs) >= 1200) {
+      var m = geminiResponseMetrics();
+      if (m.count > sendBaselineCount || m.lastLen > sendBaselineLen + 20) {
+        sendIntentPending = false;
+        post({ type: 'response_settled', tab: 'gemini', ts: Date.now() });
+      } else if ((Date.now() - lastSendIntentTs) > 12500) {
+        sendIntentPending = false;
+      }
+    }
+
+    if (forcePost === true || running !== lastRunning || needsYou !== lastNeedsYou || (needsYou && snippet !== lastSnippet)) {
       lastRunning = running;
       lastNeedsYou = needsYou;
       lastSnippet = needsYou ? snippet : '';
@@ -171,11 +193,13 @@
     }
   }
 
+  window.__gemOrbitInspect = function () { inspectGemini(true); };
+
   function scheduleInspect() {
     if (scanTimer) return;
     scanTimer = setTimeout(function () {
       scanTimer = 0;
-      inspectGemini();
+      inspectGemini(false);
     }, 550);
   }
 
@@ -185,10 +209,15 @@
     var now = Date.now();
     if (now - lastSendIntentTs < 600) return;
     lastSendIntentTs = now;
+    var m = geminiResponseMetrics();
+    sendBaselineCount = m.count;
+    sendBaselineLen = m.lastLen;
+    sendIntentPending = true;
     post({ type: 'send_intent', tab: 'gemini', ts: now });
-    setTimeout(inspectGemini, 180);
-    setTimeout(inspectGemini, 600);
-    setTimeout(inspectGemini, 1400);
+    setTimeout(function () { inspectGemini(false); }, 180);
+    setTimeout(function () { inspectGemini(false); }, 600);
+    setTimeout(function () { inspectGemini(false); }, 1400);
+    setTimeout(function () { inspectGemini(false); }, 2800);
   }
 
   function isGeminiSendControl(target) {
@@ -209,8 +238,8 @@
   }
 
   function start() {
-    inspectGemini();
-    document.addEventListener('visibilitychange', inspectGemini);
+    inspectGemini(false);
+    document.addEventListener('visibilitychange', function () { inspectGemini(false); });
     document.addEventListener('pointerdown', function (e) {
       if (e && e.isTrusted && isGeminiSendControl(e.target)) emitSendIntent();
     }, true);
@@ -229,7 +258,7 @@
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['aria-label', 'disabled', 'class', 'aria-busy']
+        attributeFilter: ['aria-label', 'disabled', 'class', 'aria-busy', 'style', 'hidden']
       });
     }
   }

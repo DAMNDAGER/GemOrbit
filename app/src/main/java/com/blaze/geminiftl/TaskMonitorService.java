@@ -24,22 +24,29 @@ import java.lang.ref.WeakReference;
  * 1. Declared android:stopWithTask="true" and returns START_NOT_STICKY.
  * 2. onTaskRemoved() immediately stops foreground and self-terminates.
  * 3. Local-only TRANSPORT_VPN gatekeeper (0ms, 0 traffic): stops service and pauses WebViews if VPN drops.
- * 4. Zero boot receivers, WorkManager, JobScheduler, or AlarmManager.
+ * 4. Monotonic sessionEpoch prevents async startForegroundService() intents from resurrecting stale waiting bars.
+ * 5. Zero boot receivers, WorkManager, JobScheduler, or AlarmManager.
  */
 public class TaskMonitorService extends Service {
     private static final String TAG = "GemOrbitMonitor";
+    private static final String EXTRA_EPOCH = "com.blaze.geminiftl.pro.EXTRA_EPOCH";
 
     interface Callback {
         void onMonitorStoppedByVpnOrTask(boolean taskRemoved);
     }
 
+    private static final Object STATE_LOCK = new Object();
     private static volatile boolean running = false;
+    private static volatile boolean desiredRunning = false;
+    private static int sessionEpoch = 0;
     private static WeakReference<Callback> callbackRef = new WeakReference<>(null);
     private static WeakReference<TaskMonitorService> instanceRef = new WeakReference<>(null);
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback vpnCallback;
+    private int instanceEpoch = 0;
+    private boolean foregroundAttached = false;
 
     static void setCallback(Callback cb) {
         callbackRef = new WeakReference<>(cb);
@@ -78,8 +85,14 @@ public class TaskMonitorService extends Service {
      */
     static boolean startIfAllowed(Context context) {
         if (context == null || !hasActiveVpn(context)) return false;
+        final int epoch;
+        synchronized (STATE_LOCK) {
+            epoch = ++sessionEpoch;
+            desiredRunning = true;
+        }
         try {
             Intent intent = new Intent(context, TaskMonitorService.class);
+            intent.putExtra(EXTRA_EPOCH, epoch);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent);
             } else {
@@ -87,6 +100,11 @@ public class TaskMonitorService extends Service {
             }
             return true;
         } catch (Exception e) {
+            synchronized (STATE_LOCK) {
+                if (sessionEpoch == epoch) {
+                    desiredRunning = false;
+                }
+            }
             Log.w(TAG, "[startIfAllowed] fallback to normal freeze", e);
             return false;
         }
@@ -97,10 +115,19 @@ public class TaskMonitorService extends Service {
      * then cancels the old waiting/alert IDs so strictly at most 1 notification exists.
      */
     static boolean promoteAlertNotification(int newAlertId, Notification alertNotif, int oldAlertId) {
-        TaskMonitorService svc = instanceRef.get();
-        if (svc == null || !running || alertNotif == null) return false;
+        final TaskMonitorService svc;
+        final int expectedEpoch;
+        synchronized (STATE_LOCK) {
+            svc = instanceRef.get();
+            expectedEpoch = sessionEpoch;
+            if (svc == null || !running || !desiredRunning || alertNotif == null) return false;
+        }
         svc.mainHandler.post(() -> {
-            if (!running) return;
+            synchronized (STATE_LOCK) {
+                if (!running || !desiredRunning || sessionEpoch != expectedEpoch || instanceRef.get() != svc) {
+                    return;
+                }
+            }
             try {
                 svc.startForegroundCompat(newAlertId, alertNotif);
                 NotificationManager nm = (NotificationManager) svc.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -119,10 +146,19 @@ public class TaskMonitorService extends Service {
      * Seamlessly switches the live FGS back to the ultra-slim waiting notification and cancels alerts.
      */
     static void switchToSlimMonitor(Context context, String customTitle) {
-        TaskMonitorService svc = instanceRef.get();
-        if (svc == null || !running) return;
+        final TaskMonitorService svc;
+        final int expectedEpoch;
+        synchronized (STATE_LOCK) {
+            svc = instanceRef.get();
+            expectedEpoch = sessionEpoch;
+            if (svc == null || !running || !desiredRunning) return;
+        }
         svc.mainHandler.post(() -> {
-            if (!running) return;
+            synchronized (STATE_LOCK) {
+                if (!running || !desiredRunning || sessionEpoch != expectedEpoch || instanceRef.get() != svc) {
+                    return;
+                }
+            }
             try {
                 Notification slim = NotificationHelper.buildMonitorNotification(svc, customTitle);
                 svc.startForegroundCompat(NotificationHelper.MONITOR_NOTIFICATION_ID, slim);
@@ -134,24 +170,21 @@ public class TaskMonitorService extends Service {
     }
 
     /**
-     * Synchronously detaches and removes the foreground notification on the live service instance
+     * Synchronously invalidates the active sessionEpoch and detaches the foreground notification
      * before stopping the service, eliminating any async race with completion notifications.
      */
     static void stopImmediately(Context context) {
-        running = false;
-        TaskMonitorService svc = instanceRef.get();
-        if (svc != null) {
+        final TaskMonitorService svc;
+        synchronized (STATE_LOCK) {
+            ++sessionEpoch;
+            desiredRunning = false;
+            running = false;
+            svc = instanceRef.get();
             instanceRef.clear();
+        }
+        if (svc != null) {
             svc.unregisterVpnMonitor();
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    svc.stopForeground(STOP_FOREGROUND_REMOVE);
-                } else {
-                    //noinspection deprecation
-                    svc.stopForeground(true);
-                }
-            } catch (Exception ignored) {
-            }
+            svc.detachForegroundIfAttached();
             try {
                 svc.stopSelf();
             } catch (Exception ignored) {
@@ -175,32 +208,78 @@ public class TaskMonitorService extends Service {
         } else {
             startForeground(id, notification);
         }
+        foregroundAttached = true;
+    }
+
+    private void detachForegroundIfAttached() {
+        if (!foregroundAttached) return;
+        foregroundAttached = false;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } else {
+                //noinspection deprecation
+                stopForeground(true);
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        instanceRef = new WeakReference<>(this);
-
-        if (!hasActiveVpn(this)) {
-            notifyStopped(false);
-            stopSelf();
-            return START_NOT_STICKY;
+        int intentEpoch = (intent != null) ? intent.getIntExtra(EXTRA_EPOCH, -1) : -1;
+        boolean shouldRun;
+        synchronized (STATE_LOCK) {
+            shouldRun = desiredRunning && (intentEpoch == -1 || intentEpoch == sessionEpoch);
         }
 
+        // Android 14/15 requires startForeground() to be called promptly for every startForegroundService()
+        // intent, even if we immediately self-stop because the request became stale.
         try {
             startForegroundCompat(
                     NotificationHelper.MONITOR_NOTIFICATION_ID,
                     NotificationHelper.buildMonitorNotification(this, null)
             );
-            NotificationHelper.cancelAllAlerts(this);
-            running = true;
-            registerVpnMonitor();
         } catch (Exception e) {
             Log.w(TAG, "[onStartCommand] startForeground failed", e);
-            running = false;
+            synchronized (STATE_LOCK) {
+                if (intentEpoch == -1 || intentEpoch == sessionEpoch) {
+                    running = false;
+                    desiredRunning = false;
+                }
+            }
             notifyStopped(false);
-            stopSelf();
+            stopSelf(startId);
+            return START_NOT_STICKY;
         }
+
+        boolean vpnOk = hasActiveVpn(this);
+        if (!shouldRun || !vpnOk) {
+            if (shouldRun && !vpnOk) {
+                synchronized (STATE_LOCK) {
+                    if (intentEpoch == -1 || intentEpoch == sessionEpoch) {
+                        running = false;
+                        desiredRunning = false;
+                    }
+                }
+                notifyStopped(false);
+            }
+            detachForegroundIfAttached();
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+
+        synchronized (STATE_LOCK) {
+            if (!desiredRunning || (intentEpoch != -1 && intentEpoch != sessionEpoch)) {
+                detachForegroundIfAttached();
+                stopSelf(startId);
+                return START_NOT_STICKY;
+            }
+            instanceEpoch = sessionEpoch;
+            instanceRef = new WeakReference<>(this);
+            running = true;
+        }
+        registerVpnMonitor();
         return START_NOT_STICKY;
     }
 
@@ -249,18 +328,19 @@ public class TaskMonitorService extends Service {
     }
 
     private void stopCleanly(boolean taskRemoved) {
-        running = false;
+        synchronized (STATE_LOCK) {
+            if (instanceEpoch == sessionEpoch) {
+                ++sessionEpoch;
+                desiredRunning = false;
+                running = false;
+            }
+            if (instanceRef.get() == this) {
+                instanceRef.clear();
+            }
+        }
         unregisterVpnMonitor();
         notifyStopped(taskRemoved);
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_REMOVE);
-            } else {
-                //noinspection deprecation
-                stopForeground(true);
-            }
-        } catch (Exception ignored) {
-        }
+        detachForegroundIfAttached();
         stopSelf();
     }
 
@@ -273,18 +353,16 @@ public class TaskMonitorService extends Service {
 
     @Override
     public void onDestroy() {
-        running = false;
-        instanceRef.clear();
-        unregisterVpnMonitor();
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_REMOVE);
-            } else {
-                //noinspection deprecation
-                stopForeground(true);
+        synchronized (STATE_LOCK) {
+            if (instanceRef.get() == this) {
+                instanceRef.clear();
+                if (instanceEpoch == sessionEpoch) {
+                    running = false;
+                }
             }
-        } catch (Exception ignored) {
         }
+        unregisterVpnMonitor();
+        detachForegroundIfAttached();
         super.onDestroy();
     }
 

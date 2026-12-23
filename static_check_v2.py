@@ -60,8 +60,8 @@ def main():
     # 1. Gradle identity & version
     gradle = read_text("app/build.gradle")
     check('applicationId "com.blaze.geminiftl.pro"' in gradle, "applicationId preserved as com.blaze.geminiftl.pro")
-    check("versionCode 20004" in gradle, "versionCode bumped to 20004")
-    check('versionName "2.0.4"' in gradle, 'versionName bumped to "2.0.4"')
+    check("versionCode 20005" in gradle, "versionCode bumped to 20005")
+    check('versionName "2.0.5"' in gradle, 'versionName bumped to "2.0.5"')
     check("signingConfigs.ci" in gradle, "fixed CI signingConfig preserved")
 
     # 2. Rebranding check
@@ -209,13 +209,19 @@ def main():
     check("send_intent" in ag_js and "e.isComposing" in ag_js and "handleQuickClick" not in ag_js,
           "antigravity_state.js supports 0ms send_intent and stays strictly read-only without quick-click DOM injection")
     check("SEND_PENDING_GRACE_MS" in main_code and "sendPendingTimeoutRunnable" in main_code
-          and "geminiDoneDebounceRunnable" in main_code and "isAntigravitySessionLive" in main_code,
-          "MainActivity implements unified Gemini/AGY done adjudication, session/work split & send-pending grace")
+          and "geminiDoneDebounceRunnable" in main_code and "isAntigravitySessionLive" in main_code
+          and "leavingToBackground" in main_code and "View.INVISIBLE" in main_code,
+          "MainActivity implements unified done adjudication, leavingToBackground guard & INVISIBLE background tabs")
+    check("sessionEpoch" in svc_code and "desiredRunning" in svc_code and "foregroundAttached" in svc_code,
+          "TaskMonitorService guards async onStartCommand/onDestroy with monotonic sessionEpoch")
+    check("pagehide" in ag_js and "emitFrameReset" in ag_js,
+          "antigravity_state.js resets frame state on pagehide/beforeunload to prevent stale subframe locks")
 
     notif_java = strip_comments(read_text("app/src/main/java/com/blaze/geminiftl/NotificationHelper.java"))
     check("FOREGROUND_SERVICE_IMMEDIATE" in notif_java and "ALERT_NOTIFICATION_ID_B" in notif_java
-          and "stopImmediately(" in notif_java and "resetAllAlerts(" in notif_java,
-          "NotificationHelper enforces single-slot replacement, synchronous FGS stop & alert dedup reset")
+          and "stopImmediately(" in notif_java and "resetAllAlerts(" in notif_java
+          and "gemorbit_alerts_v2" in notif_java and "POST_DETACH_DELAY_MS" in notif_java,
+          "NotificationHelper enforces single-slot replacement, alerts_v2 channel migration & post-detach settle delay")
     check("ACTION_APPROVAL_QUICK_CLICK" not in notif_java and "ACTION_APPROVAL_QUICK_CLICK" not in svc_code,
           "Quick-action notification buttons cleanly removed from NotificationHelper & TaskMonitorService")
 

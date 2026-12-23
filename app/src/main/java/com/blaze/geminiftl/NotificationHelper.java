@@ -9,6 +9,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 
 import androidx.core.app.NotificationCompat;
@@ -22,7 +24,9 @@ import java.util.Map;
  * and Android 15 / HyperOS heads-up delivery.
  */
 final class NotificationHelper {
-    static final String CHANNEL_ALERTS = "gemorbit_alerts";
+    // Bumped to v2 to reset any stale/muted HyperOS channel cache from earlier installs
+    static final String CHANNEL_ALERTS = "gemorbit_alerts_v2";
+    private static final String LEGACY_CHANNEL_ALERTS = "gemorbit_alerts";
     static final String CHANNEL_MONITOR = "gemorbit_monitor";
     static final int MONITOR_NOTIFICATION_ID = 20001;
     static final int ALERT_NOTIFICATION_ID_A = 20002;
@@ -33,10 +37,15 @@ final class NotificationHelper {
 
     private static final long DEDUP_WINDOW_MS = 30_000L;
     private static final long TAB_COOLDOWN_MS = 8_000L;
+    // Brief settle delay after stopForeground(REMOVE) so Android 15 / HyperOS NMS never coalesces
+    // or suppresses the replacement high-priority alert notification.
+    private static final long POST_DETACH_DELAY_MS = 120L;
 
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static final Map<String, Long> recentFingerprints = new HashMap<>();
     private static final Map<String, Long> lastTabAlertAt = new HashMap<>();
     private static int activeAlertId = ALERT_NOTIFICATION_ID_A;
+    private static Runnable pendingAlertPostRunnable = null;
 
     private NotificationHelper() {}
 
@@ -57,6 +66,13 @@ final class NotificationHelper {
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
 
+        try {
+            if (nm.getNotificationChannel(LEGACY_CHANNEL_ALERTS) != null) {
+                nm.deleteNotificationChannel(LEGACY_CHANNEL_ALERTS);
+            }
+        } catch (Exception ignored) {
+        }
+
         NotificationChannel alerts = new NotificationChannel(
                 CHANNEL_ALERTS,
                 context.getString(R.string.notif_channel_alerts),
@@ -64,6 +80,7 @@ final class NotificationHelper {
         );
         alerts.setDescription(context.getString(R.string.notif_channel_alerts_desc));
         alerts.enableVibration(true);
+        alerts.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         nm.createNotificationChannel(alerts);
 
         NotificationChannel monitor = new NotificationChannel(
@@ -113,7 +130,11 @@ final class NotificationHelper {
                 .build();
     }
 
-    static void cancelAllAlerts(Context context) {
+    static synchronized void cancelAllAlerts(Context context) {
+        if (pendingAlertPostRunnable != null) {
+            MAIN_HANDLER.removeCallbacks(pendingAlertPostRunnable);
+            pendingAlertPostRunnable = null;
+        }
         if (context == null) return;
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) {
@@ -181,13 +202,18 @@ final class NotificationHelper {
         int newAlertId = (activeAlertId == ALERT_NOTIFICATION_ID_A) ? ALERT_NOTIFICATION_ID_B : ALERT_NOTIFICATION_ID_A;
         activeAlertId = newAlertId;
 
+        if (pendingAlertPostRunnable != null) {
+            MAIN_HANDLER.removeCallbacks(pendingAlertPostRunnable);
+            pendingAlertPostRunnable = null;
+        }
+
         boolean bindToFgs = keepServiceAlive && TaskMonitorService.isRunning();
         Notification notif = buildAlertNotification(
                 context, normTab, displayTitle, displayBody, bindToFgs);
 
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (bindToFgs) {
-            // Switch FGS to the new high-priority notification ID FIRST, then cancel old IDs
+            // Another tab is still running: promote the live FGS slot to the alert notification FIRST
             boolean promoted = TaskMonitorService.promoteAlertNotification(newAlertId, notif, oldAlertId);
             if (!promoted && nm != null) {
                 nm.cancel(MONITOR_NOTIFICATION_ID);
@@ -195,14 +221,30 @@ final class NotificationHelper {
                 nm.notify(newAlertId, notif);
             }
         } else {
-            // No background task remains alive: synchronously detach FGS notification FIRST, then post alert
-            if (TaskMonitorService.isRunning()) {
-                TaskMonitorService.stopImmediately(context);
-            }
+            // No other background task needs FGS: detach FGS first, then post a pure high-priority alert
+            boolean wasFgsRunning = TaskMonitorService.isRunning();
+            TaskMonitorService.stopImmediately(context);
             if (nm != null) {
                 nm.cancel(MONITOR_NOTIFICATION_ID);
                 nm.cancel(oldAlertId);
-                nm.notify(newAlertId, notif);
+                if (wasFgsRunning) {
+                    final Context appCtx = context.getApplicationContext();
+                    final Runnable postTask = () -> {
+                        synchronized (NotificationHelper.class) {
+                            pendingAlertPostRunnable = null;
+                        }
+                        if (!hasNotificationPermission(appCtx)) return;
+                        NotificationManager delayedNm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+                        if (delayedNm != null) {
+                            delayedNm.cancel(MONITOR_NOTIFICATION_ID);
+                            delayedNm.notify(newAlertId, notif);
+                        }
+                    };
+                    pendingAlertPostRunnable = postTask;
+                    MAIN_HANDLER.postDelayed(postTask, POST_DETACH_DELAY_MS);
+                } else {
+                    nm.notify(newAlertId, notif);
+                }
             }
         }
     }
@@ -229,6 +271,7 @@ final class NotificationHelper {
                 .setStyle(new NotificationCompat.BigTextStyle().bigText(displayBody))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setOnlyAlertOnce(false)
                 .setAutoCancel(!asForegroundService)
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)

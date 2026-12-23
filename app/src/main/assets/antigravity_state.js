@@ -221,6 +221,8 @@
   var trackedWaitEl = null;
   var trackedWaitUntilTs = 0;
   var trackedWaitTailLen = 0;
+  var sendIntentPending = false;
+  var sendBaselineLen = 0;
 
   function norm(s) {
     return (s || '').replace(/\s+/g, ' ').trim();
@@ -289,7 +291,8 @@
 
   function hasActiveSpinner(container) {
     if (!container || !container.querySelector) return false;
-    var sp = container.querySelector('[aria-busy="true"],[role="progressbar"],[class*="animate-spin" i],[class*="animate-pulse" i],[class*="spinner" i],mat-spinner,mat-progress-spinner');
+    // Exclude animate-pulse and generic progressbar to avoid permanent false-positives on static UI
+    var sp = container.querySelector('[aria-busy="true"],[class*="animate-spin" i],[class*="spinner" i],mat-spinner,mat-progress-spinner');
     return !!(sp && isVisible(sp));
   }
 
@@ -525,7 +528,12 @@
     return detectOfficialApprovalCard() || detectFallbackApprovalCard();
   }
 
-  function inspectAntigravity() {
+  function mainTextLen() {
+    var root = document.querySelector('main,[role="main"]') || document.body;
+    return root ? (root.textContent || '').length : 0;
+  }
+
+  function inspectAntigravity(forcePost) {
     if (!document.body) return;
     var remoteControl = false;
     var running = false;
@@ -538,7 +546,7 @@
       needsYou = true;
     }
 
-    // 2. Check official Stop buttons first, then general Stop buttons & Remote Control badges
+    // 2. Check official Stop buttons first, then non-chrome tail Stop buttons & Remote Control badges
     var officialStop = document.querySelector('[data-testid="chat-composer-stop"],[data-testid="agent-session-stop"]');
     if (officialStop && isVisible(officialStop) && !isDisabled(officialStop)) {
       running = true;
@@ -552,19 +560,26 @@
       if (activeCardEl && activeCardEl.contains(b)) continue;
       var txt = norm(b.textContent);
       var lbl = norm(b.getAttribute('aria-label'));
-      if (!running && ((txt && txt.length <= 24 && RE_STOP_BTN.test(txt)) ||
-          (lbl && lbl.length <= 32 && RE_STOP_BTN.test(lbl)))) {
-        running = true;
-      }
       if (!remoteControl && RE_REMOTE_ON.test(txt + ' ' + lbl)) {
         remoteControl = true;
       }
+      if (isChromeArea(b)) continue;
+      if (!running && isNearConversationTail(b) && ((txt && txt.length <= 24 && RE_STOP_BTN.test(txt)) ||
+          (lbl && lbl.length <= 32 && RE_STOP_BTN.test(lbl)))) {
+        running = true;
+      }
     }
 
-    // 3. Check progress indicators & semantic status badges
+    // 3. Check active aria-busy near conversation tail (never match static quota/context progressbars)
     if (!running) {
-      var busy = document.querySelector('[aria-busy="true"],[role="progressbar"]');
-      if (busy && isVisible(busy) && !isChromeArea(busy)) running = true;
+      var busyNodes = document.querySelectorAll('[aria-busy="true"]');
+      for (var bi = busyNodes.length - 1; bi >= 0; bi--) {
+        var bn = busyNodes[bi];
+        if (isVisible(bn) && !isChromeArea(bn) && isNearConversationTail(bn)) {
+          running = true;
+          break;
+        }
+      }
     }
 
     var statusNodes = document.querySelectorAll('[role="status"],[role="alert"],[data-status],[class*="status" i],[class*="badge" i]');
@@ -616,7 +631,18 @@
       ap: approval ? (approval.cardId + '|' + approval.prompt) : ''
     });
 
-    if (sig !== lastStateSig) {
+    if (running || waiting || needsYou) {
+      sendIntentPending = false;
+    } else if (sendIntentPending && (Date.now() - lastSendIntentTs) >= 1400) {
+      if (mainTextLen() > sendBaselineLen + 30) {
+        sendIntentPending = false;
+        post({ type: 'response_settled', tab: 'antigravity', frame: frameRole, ts: Date.now() });
+      } else if ((Date.now() - lastSendIntentTs) > 12500) {
+        sendIntentPending = false;
+      }
+    }
+
+    if (forcePost === true || sig !== lastStateSig) {
       lastStateSig = sig;
       post({
         type: 'tab_state',
@@ -632,11 +658,28 @@
     }
   }
 
+  window.__gemOrbitInspect = function () { inspectAntigravity(true); };
+
+  function emitFrameReset() {
+    lastStateSig = '';
+    post({
+      type: 'tab_state',
+      tab: 'antigravity',
+      frame: frameRole,
+      remoteControl: false,
+      running: false,
+      waiting: false,
+      needsYou: false,
+      transportActive: false,
+      approval: null
+    });
+  }
+
   function scheduleInspect() {
     if (scanTimer) return;
     scanTimer = setTimeout(function () {
       scanTimer = 0;
-      inspectAntigravity();
+      inspectAntigravity(false);
     }, 550);
   }
 
@@ -646,10 +689,13 @@
     var now = Date.now();
     if (now - lastSendIntentTs < 600) return;
     lastSendIntentTs = now;
+    sendBaselineLen = mainTextLen();
+    sendIntentPending = true;
     post({ type: 'send_intent', tab: 'antigravity', frame: frameRole, ts: now });
-    setTimeout(inspectAntigravity, 180);
-    setTimeout(inspectAntigravity, 600);
-    setTimeout(inspectAntigravity, 1400);
+    setTimeout(function () { inspectAntigravity(false); }, 180);
+    setTimeout(function () { inspectAntigravity(false); }, 600);
+    setTimeout(function () { inspectAntigravity(false); }, 1400);
+    setTimeout(function () { inspectAntigravity(false); }, 2800);
   }
 
   function isSendControl(target) {
@@ -709,8 +755,10 @@
 
   function start() {
     reportUrl();
-    inspectAntigravity();
-    document.addEventListener('visibilitychange', inspectAntigravity);
+    inspectAntigravity(false);
+    document.addEventListener('visibilitychange', function () { inspectAntigravity(false); });
+    window.addEventListener('pagehide', emitFrameReset);
+    window.addEventListener('beforeunload', emitFrameReset);
     document.addEventListener('pointerdown', function (e) {
       if (e && e.isTrusted && isSendControl(e.target)) emitSendIntent();
     }, true);
@@ -729,7 +777,7 @@
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['aria-busy', 'aria-label', 'aria-disabled', 'disabled', 'data-status', 'class']
+        attributeFilter: ['aria-busy', 'aria-label', 'aria-disabled', 'disabled', 'data-status', 'class', 'style', 'hidden']
       });
     }
   }
