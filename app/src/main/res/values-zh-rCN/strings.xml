@@ -30,8 +30,9 @@
     <string name="notif_channel_alerts_desc">当 Antigravity 或 Gemini 任务完成或需要人工确认时发送提醒</string>
     <string name="notif_channel_monitor">后台任务监听</string>
     <string name="notif_channel_monitor_desc">后台存在活跃任务时显示的低优先级静音状态栏提示</string>
-    <string name="notif_monitor_title">GemOrbit 任务监听中 · 划掉后台即停</string>
-    <string name="notif_monitor_text">检测到活跃任务，回到前台或断开 VPN 自动停止</string>
+    <string name="notif_monitor_title">GemOrbit · 任务进行中</string>
+    <string name="notif_monitor_confirming">GemOrbit · 正在确认…</string>
+    <string name="notif_monitor_confirmed_fmt">GemOrbit · 已确认「%1$s」，继续运行中…</string>
     <string name="notif_permission_denied">未授予通知权限，后台任务提醒已关闭</string>
     <string name="menu_bg_alerts_on">后台任务提醒：已开启（按需）</string>
     <string name="menu_bg_alerts_off">后台任务提醒：已关闭</string>
@@ -45,4 +46,6 @@
     <string name="alert_gemini_needs_you_title">Gemini Agent 需要你的授权</string>
     <string name="alert_gemini_done_title">Gemini 回复/任务已完成</string>
     <string name="alert_tap_to_open">点击在 GemOrbit 中查看</string>
+    <string name="alert_open_ag_to_handle">点击进入 Antigravity 处理</string>
+    <string name="alert_quick_action_fallback">快捷确认已失效，点击进入 Antigravity 处理</string>
 </resources>

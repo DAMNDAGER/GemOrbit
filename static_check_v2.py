@@ -60,8 +60,8 @@ def main():
     # 1. Gradle identity & version
     gradle = read_text("app/build.gradle")
     check('applicationId "com.blaze.geminiftl.pro"' in gradle, "applicationId preserved as com.blaze.geminiftl.pro")
-    check("versionCode 20001" in gradle, "versionCode bumped to 20001")
-    check('versionName "2.0.1"' in gradle, 'versionName bumped to "2.0.1"')
+    check("versionCode 20002" in gradle, "versionCode bumped to 20002")
+    check('versionName "2.0.2"' in gradle, 'versionName bumped to "2.0.2"')
     check("signingConfigs.ci" in gradle, "fixed CI signingConfig preserved")
 
     # 2. Rebranding check
@@ -181,6 +181,18 @@ def main():
     check("antigravity.static.usercontent.goog" in ag_js and "ancestorOrigins" in ag_js,
           "antigravity_state.js supports verified antigravity.static.usercontent.goog subframe")
     check("setInterval" not in ag_js, "antigravity_state.js uses zero setInterval polling")
+    check("click_action" in ag_js and "detectActiveWaiting" in ag_js and "detectApprovalCard" in ag_js,
+          "antigravity_state.js supports active waiting guard, structural approval detection & quick-action clicks")
+
+    notif_java = strip_comments(read_text("app/src/main/java/com/blaze/geminiftl/NotificationHelper.java"))
+    check("FOREGROUND_SERVICE_IMMEDIATE" in notif_java and "ALERT_NOTIFICATION_ID_B" in notif_java,
+          "NotificationHelper enforces single-slot replacement & Android 15 immediate high-priority alerts")
+    check("ACTION_APPROVAL_QUICK_CLICK" in notif_java and "PendingIntent.getService(" in notif_java,
+          "NotificationHelper wires isolated PendingIntent.getService quick actions")
+
+    code_js = strip_comments(read_text("app/src/main/assets/code_blocks.js"))
+    check("const LINES = 6;" in code_js and "flex-wrap:wrap!important" in code_js and "isCollapsedOrHidden" in code_js,
+          "code_blocks.js enforces 6-line wrap-safe layout, fade preview & Thinking collapse cleanup")
 
     # 6. Icon asset verification
     expected_icons = {

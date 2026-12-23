@@ -1,5 +1,7 @@
 package com.blaze.geminiftl;
 
+import android.app.Notification;
+import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -17,7 +19,8 @@ import android.util.Log;
 import java.lang.ref.WeakReference;
 
 /**
- * On-demand foreground service that keeps active WebView task listeners alive in background.
+ * On-demand foreground service that keeps active WebView task listeners alive in background
+ * and executes notification quick-action clicks without launching the Activity.
  * Strict guarantees:
  * 1. Declared android:stopWithTask="true" and returns START_NOT_STICKY.
  * 2. onTaskRemoved() immediately stops foreground and self-terminates.
@@ -27,12 +30,20 @@ import java.lang.ref.WeakReference;
 public class TaskMonitorService extends Service {
     private static final String TAG = "GemOrbitMonitor";
 
+    static final String ACTION_APPROVAL_QUICK_CLICK = "com.blaze.geminiftl.pro.ACTION_APPROVAL_QUICK_CLICK";
+    static final String EXTRA_FRAME = "extra_frame";
+    static final String EXTRA_CARD_ID = "extra_card_id";
+    static final String EXTRA_ACTION_ID = "extra_action_id";
+    static final String EXTRA_ACTION_LABEL = "extra_action_label";
+
     interface Callback {
         void onMonitorStoppedByVpnOrTask(boolean taskRemoved);
+        void onNotificationQuickAction(String frame, String cardId, String actionId, String label);
     }
 
     private static volatile boolean running = false;
     private static WeakReference<Callback> callbackRef = new WeakReference<>(null);
+    private static WeakReference<TaskMonitorService> instanceRef = new WeakReference<>(null);
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private ConnectivityManager connectivityManager;
@@ -89,6 +100,47 @@ public class TaskMonitorService extends Service {
         }
     }
 
+    /**
+     * Seamlessly promotes the live FGS to a fresh high-priority alert notification ID FIRST,
+     * then cancels the old waiting/alert IDs so strictly at most 1 notification exists.
+     */
+    static boolean promoteAlertNotification(int newAlertId, Notification alertNotif, int oldAlertId) {
+        TaskMonitorService svc = instanceRef.get();
+        if (svc == null || !running || alertNotif == null) return false;
+        svc.mainHandler.post(() -> {
+            if (!running) return;
+            try {
+                svc.startForegroundCompat(newAlertId, alertNotif);
+                NotificationManager nm = (NotificationManager) svc.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.cancel(NotificationHelper.MONITOR_NOTIFICATION_ID);
+                    if (oldAlertId != newAlertId) nm.cancel(oldAlertId);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "[promoteAlertNotification]", e);
+            }
+        });
+        return true;
+    }
+
+    /**
+     * Seamlessly switches the live FGS back to the ultra-slim waiting notification and cancels alerts.
+     */
+    static void switchToSlimMonitor(Context context, String customTitle) {
+        TaskMonitorService svc = instanceRef.get();
+        if (svc == null || !running) return;
+        svc.mainHandler.post(() -> {
+            if (!running) return;
+            try {
+                Notification slim = NotificationHelper.buildMonitorNotification(svc, customTitle);
+                svc.startForegroundCompat(NotificationHelper.MONITOR_NOTIFICATION_ID, slim);
+                NotificationHelper.cancelAllAlerts(svc);
+            } catch (Exception e) {
+                Log.w(TAG, "[switchToSlimMonitor]", e);
+            }
+        });
+    }
+
     static void stop(Context context) {
         if (context == null) return;
         running = false;
@@ -98,8 +150,42 @@ public class TaskMonitorService extends Service {
         }
     }
 
+    private void startForegroundCompat(int id, Notification notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            startForeground(id, notification);
+        }
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        instanceRef = new WeakReference<>(this);
+
+        if (intent != null && ACTION_APPROVAL_QUICK_CLICK.equals(intent.getAction())) {
+            String frame = intent.getStringExtra(EXTRA_FRAME);
+            String cardId = intent.getStringExtra(EXTRA_CARD_ID);
+            String actionId = intent.getStringExtra(EXTRA_ACTION_ID);
+            String label = intent.getStringExtra(EXTRA_ACTION_LABEL);
+            if (!running) {
+                try {
+                    startForegroundCompat(
+                            NotificationHelper.MONITOR_NOTIFICATION_ID,
+                            NotificationHelper.buildMonitorNotification(this, getString(R.string.notif_monitor_confirming))
+                    );
+                    running = true;
+                    registerVpnMonitor();
+                } catch (Exception e) {
+                    Log.w(TAG, "[quickClick] startForeground failed", e);
+                }
+            }
+            Callback cb = callbackRef.get();
+            if (cb != null) {
+                mainHandler.post(() -> cb.onNotificationQuickAction(frame, cardId, actionId, label));
+            }
+            return START_NOT_STICKY;
+        }
+
         if (!hasActiveVpn(this)) {
             notifyStopped(false);
             stopSelf();
@@ -107,18 +193,11 @@ public class TaskMonitorService extends Service {
         }
 
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(
-                        NotificationHelper.MONITOR_NOTIFICATION_ID,
-                        NotificationHelper.buildMonitorNotification(this),
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                );
-            } else {
-                startForeground(
-                        NotificationHelper.MONITOR_NOTIFICATION_ID,
-                        NotificationHelper.buildMonitorNotification(this)
-                );
-            }
+            startForegroundCompat(
+                    NotificationHelper.MONITOR_NOTIFICATION_ID,
+                    NotificationHelper.buildMonitorNotification(this, null)
+            );
+            NotificationHelper.cancelAllAlerts(this);
             running = true;
             registerVpnMonitor();
         } catch (Exception e) {
@@ -200,6 +279,7 @@ public class TaskMonitorService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        instanceRef.clear();
         unregisterVpnMonitor();
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
