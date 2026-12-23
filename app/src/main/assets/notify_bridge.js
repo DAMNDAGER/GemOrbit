@@ -208,9 +208,50 @@
     }, 1000);
   }
 
+  // ---- 0ms Send-Intent Capture (prevents race when swiping home right after tapping Send)
+  var lastSendIntentTs = 0;
+  function emitSendIntent() {
+    var now = Date.now();
+    if (now - lastSendIntentTs < 600) return;
+    lastSendIntentTs = now;
+    post({ type: 'send_intent', tab: 'gemini', ts: now });
+    setTimeout(inspectGemini, 250);
+    setTimeout(inspectGemini, 800);
+  }
+
+  function isGeminiSendControl(target) {
+    if (!target || !target.closest) return false;
+    var btn = target.closest(
+      'button.send-button,[data-test-id="send-button"],button[aria-label*="Send" i],button[aria-label*="发送"],button[aria-label*="傳送"],button[aria-label*="Submit" i],button[aria-label*="提交"]'
+    );
+    if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
+    return isVisible(btn);
+  }
+
+  function hasGeminiComposerContent(target) {
+    var ed = target && target.closest ? target.closest('rich-textarea .ql-editor,.ql-editor[contenteditable="true"],textarea') : null;
+    if (!ed) return false;
+    var val = ed.tagName === 'TEXTAREA' ? (ed.value || '') : (ed.textContent || '');
+    if (val.trim().length > 0) return true;
+    return !!document.querySelector('uploader-file-preview,file-preview-chip,[data-test-id*="attachment" i]');
+  }
+
   function start() {
     inspectGemini();
     document.addEventListener('visibilitychange', inspectGemini);
+    document.addEventListener('pointerdown', function (e) {
+      if (e && e.isTrusted && isGeminiSendControl(e.target)) emitSendIntent();
+    }, true);
+    document.addEventListener('click', function (e) {
+      if (e && e.isTrusted && isGeminiSendControl(e.target)) emitSendIntent();
+    }, true);
+    document.addEventListener('keydown', function (e) {
+      if (!e || !e.isTrusted) return;
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && hasGeminiComposerContent(e.target)) {
+        emitSendIntent();
+      }
+    }, true);
     if (document.documentElement) {
       new MutationObserver(scheduleInspect).observe(document.documentElement, {
         childList: true,
