@@ -92,7 +92,9 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private static final String GEMINI_ROOT_URL = "https://gemini.google.com/";
     private static final String GEMINI_APP_URL = "https://gemini.google.com/app";
     private static final String ANTIGRAVITY_ORIGIN = "https://antigravity.google.com";
+    private static final String ANTIGRAVITY_SUBFRAME_ORIGIN = "https://antigravity.static.usercontent.goog";
     private static final String ANTIGRAVITY_URL = "https://antigravity.google.com/";
+    private static final String ANTIGRAVITY_REMOTE_URL = "https://antigravity.google.com/remote";
 
     private static final String ACTION_RELOAD = "com.blaze.geminiftl.pro.ACTION_RELOAD";
     private static final String ACTION_OPEN_ANTIGRAVITY = "com.blaze.geminiftl.pro.ACTION_OPEN_ANTIGRAVITY";
@@ -105,7 +107,8 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
 
     private static final int TAB_GEMINI = 0;
     private static final int TAB_ANTIGRAVITY = 1;
-    private static final long AG_IDLE_RECLAIM_MS = 4 * 60 * 1000L; // 4 minutes idle auto-reclaim
+    private static final long AG_IDLE_RECLAIM_MS = 15 * 60 * 1000L; // 15 minutes idle auto-reclaim
+    private static final long AG_LOW_MEM_MIN_IDLE_MS = 3 * 60 * 1000L; // Avoid reclaiming on transient low-mem trims
 
     private enum AntigravityState {
         DESTROYED,
@@ -141,10 +144,19 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     // Live task state reported by notify_bridge.js & antigravity_state.js
     private boolean geminiRunning = false;
     private boolean geminiNeedsYou = false;
+    private boolean agTopRemoteControl = false;
+    private boolean agTopRunning = false;
+    private boolean agTopNeedsYou = false;
+    private boolean agTopTransportActive = false;
+    private boolean agSubRemoteControl = false;
+    private boolean agSubRunning = false;
+    private boolean agSubNeedsYou = false;
+    private boolean agSubTransportActive = false;
     private boolean agRemoteControl = false;
     private boolean agRunning = false;
     private boolean agNeedsYou = false;
     private boolean agTransportActive = false;
+    private long agIdleSinceMs = 0L;
 
     private boolean bgAlertsEnabled = false;
     private boolean backgroundMonitorArmed = false;
@@ -414,8 +426,18 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
                 if (url != null && !url.equals("about:blank")) {
-                    if (tab == TAB_GEMINI) lastGeminiUrl = url;
-                    else if (url.startsWith(ANTIGRAVITY_ORIGIN)) lastAntigravityUrl = url;
+                    if (tab == TAB_GEMINI) {
+                        lastGeminiUrl = url;
+                    } else if (tab == TAB_ANTIGRAVITY) {
+                        agSubRemoteControl = false;
+                        agSubRunning = false;
+                        agSubNeedsYou = false;
+                        agSubTransportActive = false;
+                        mergeAntigravityState();
+                        if (isResumableAntigravityUrl(url)) {
+                            lastAntigravityUrl = url;
+                        }
+                    }
                 }
                 Diagnostics.pageStarted(url);
                 if (view != activeWebView()) return;
@@ -522,16 +544,31 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                     strictOrigin);
         }
 
-        // Strict origin-isolated GemOrbit bridge: window.Notification + DOM task state (NEVER injected into accounts.google.com)
+        // Strict origin-isolated GemOrbit bridge: window.Notification + DOM/WebRTC task state
+        // (NEVER uses wildcard "*" and NEVER injected into accounts.google.com)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
                 && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addWebMessageListener(wv, BRIDGE_JS_OBJECT, strictOrigin,
-                    (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
-                        if (isMainFrame) onBridgeMessage(message.getData());
-                    });
-            WebViewCompat.addDocumentStartJavaScript(wv, readAsset("notify_bridge.js"), strictOrigin);
+            final Set<String> bridgeOrigins;
             if (tab == TAB_ANTIGRAVITY) {
-                WebViewCompat.addDocumentStartJavaScript(wv, readAsset("antigravity_state.js"), strictOrigin);
+                Set<String> agOrigins = new java.util.HashSet<>();
+                agOrigins.add(ANTIGRAVITY_ORIGIN);
+                agOrigins.add(ANTIGRAVITY_SUBFRAME_ORIGIN);
+                bridgeOrigins = Collections.unmodifiableSet(agOrigins);
+            } else {
+                bridgeOrigins = strictOrigin;
+            }
+            WebViewCompat.addWebMessageListener(wv, BRIDGE_JS_OBJECT, bridgeOrigins,
+                    (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
+                        if (isMainFrame) {
+                            onBridgeMessage(message.getData(), true);
+                        } else if (tab == TAB_ANTIGRAVITY
+                                && ANTIGRAVITY_SUBFRAME_ORIGIN.equals(originKey(String.valueOf(sourceOrigin)))) {
+                            onBridgeMessage(message.getData(), false);
+                        }
+                    });
+            WebViewCompat.addDocumentStartJavaScript(wv, readAsset("notify_bridge.js"), bridgeOrigins);
+            if (tab == TAB_ANTIGRAVITY) {
+                WebViewCompat.addDocumentStartJavaScript(wv, readAsset("antigravity_state.js"), bridgeOrigins);
             }
         }
 
@@ -597,6 +634,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             }
             activeTab = TAB_ANTIGRAVITY;
             agState = AntigravityState.FOREGROUND;
+            agIdleSinceMs = 0L;
             hideStatusOverlay();
 
             if (chatWebView != null) {
@@ -614,7 +652,9 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             }
 
             if (newlyCreated) {
-                String url = lastAntigravityUrl != null ? lastAntigravityUrl : ANTIGRAVITY_URL;
+                String url = isResumableAntigravityUrl(lastAntigravityUrl)
+                        ? lastAntigravityUrl
+                        : initialAntigravityUrl();
                 antigravityWebView.loadUrl(url);
             }
 
@@ -653,19 +693,34 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         if (isAntigravityBusy()) {
             barHandler.removeCallbacks(agIdleReclaimRunnable);
             agState = AntigravityState.BACKGROUND_ACTIVE;
+            agIdleSinceMs = 0L;
             antigravityWebView.onResume();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 antigravityWebView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, false);
             }
         } else {
+            boolean wasIdle = (agState == AntigravityState.BACKGROUND_IDLE);
             agState = AntigravityState.BACKGROUND_IDLE;
-            antigravityWebView.onPause();
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                antigravityWebView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true);
+            if (!wasIdle || agIdleSinceMs == 0L) {
+                agIdleSinceMs = android.os.SystemClock.elapsedRealtime();
             }
-            barHandler.removeCallbacks(agIdleReclaimRunnable);
-            barHandler.postDelayed(agIdleReclaimRunnable, AG_IDLE_RECLAIM_MS);
+            antigravityWebView.onPause();
+            // Keep renderer BOUND (not WAIVED) so Android/HyperOS doesn't kill the ~18MB workbench on brief tab switches
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                antigravityWebView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, false);
+            }
+            if (!wasIdle) {
+                barHandler.removeCallbacks(agIdleReclaimRunnable);
+                barHandler.postDelayed(agIdleReclaimRunnable, AG_IDLE_RECLAIM_MS);
+            }
         }
+    }
+
+    private void mergeAntigravityState() {
+        agRemoteControl = agTopRemoteControl || agSubRemoteControl;
+        agRunning = agTopRunning || agSubRunning;
+        agNeedsYou = agTopNeedsYou || agSubNeedsYou;
+        agTransportActive = agTopTransportActive || agSubTransportActive;
     }
 
     private void reclaimAntigravityWebView(boolean showToast) {
@@ -673,7 +728,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         if (antigravityWebView == null) return;
         try {
             String url = antigravityWebView.getUrl();
-            if (url != null && url.startsWith(ANTIGRAVITY_ORIGIN)) {
+            if (isResumableAntigravityUrl(url)) {
                 lastAntigravityUrl = url;
             }
         } catch (Exception ignored) {
@@ -703,10 +758,16 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         }
         antigravityWebView = null;
         agState = AntigravityState.DESTROYED;
-        agRemoteControl = false;
-        agRunning = false;
-        agNeedsYou = false;
-        agTransportActive = false;
+        agIdleSinceMs = 0L;
+        agTopRemoteControl = false;
+        agTopRunning = false;
+        agTopNeedsYou = false;
+        agTopTransportActive = false;
+        agSubRemoteControl = false;
+        agSubRunning = false;
+        agSubNeedsYou = false;
+        agSubTransportActive = false;
+        mergeAntigravityState();
         updateSwitcherBadge();
         if (showToast) {
             Toast.makeText(context, R.string.toast_ag_reclaimed, Toast.LENGTH_SHORT).show();
@@ -779,12 +840,20 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         }
     }
 
-    private void onBridgeMessage(String raw) {
+    private void onBridgeMessage(String raw, boolean isMainFrame) {
         if (raw == null || raw.isEmpty()) return;
         try {
             JSONObject obj = new JSONObject(raw);
             String type = obj.optString("type");
             String tab = obj.optString("tab");
+
+            if ("ag_url".equals(type) && isMainFrame && NotificationHelper.TAB_ANTIGRAVITY.equals(tab)) {
+                String url = obj.optString("url", "");
+                if (isResumableAntigravityUrl(url)) {
+                    runOnUiThread(() -> lastAntigravityUrl = url);
+                }
+                return;
+            }
 
             if ("notif_permission_requested".equals(type)) {
                 if (bgAlertsEnabled && !NotificationHelper.hasNotificationPermission(this)
@@ -799,10 +868,22 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             if ("tab_state".equals(type)) {
                 runOnUiThread(() -> {
                     if (NotificationHelper.TAB_ANTIGRAVITY.equals(tab)) {
-                        agRemoteControl = obj.optBoolean("remoteControl", false);
-                        agRunning = obj.optBoolean("running", false);
-                        agNeedsYou = obj.optBoolean("needsYou", false);
-                        agTransportActive = obj.optBoolean("transportActive", false);
+                        boolean rc = obj.optBoolean("remoteControl", false);
+                        boolean run = obj.optBoolean("running", false);
+                        boolean ny = obj.optBoolean("needsYou", false);
+                        boolean tr = obj.optBoolean("transportActive", false);
+                        if (isMainFrame) {
+                            agTopRemoteControl = rc;
+                            agTopRunning = run;
+                            agTopNeedsYou = ny;
+                            agTopTransportActive = tr;
+                        } else {
+                            agSubRemoteControl = rc;
+                            agSubRunning = run;
+                            agSubNeedsYou = ny;
+                            agSubTransportActive = tr;
+                        }
+                        mergeAntigravityState();
                         if (activeTab == TAB_GEMINI && antigravityWebView != null) {
                             updateAntigravityBackgroundState();
                         }
@@ -874,16 +955,50 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         chatWebView.loadUrl(resumeUrl);
     }
 
-    private String initialGeminiUrl() {
+    private boolean hasGoogleAuthCookie() {
         try {
-            String cookies = chatCookieManager != null ? chatCookieManager.getCookie(GEMINI_ORIGIN) : null;
-            if (cookies != null && (cookies.contains("SID=") || cookies.contains("__Secure-1PSID="))) {
-                // Already signed in: jump straight to /app to skip the 302 redirect RTT
-                return GEMINI_APP_URL;
+            if (chatCookieManager == null) return false;
+            String agCookies = chatCookieManager.getCookie(ANTIGRAVITY_ORIGIN);
+            if (agCookies != null && (agCookies.contains("SID=") || agCookies.contains("__Secure-1PSID="))) {
+                return true;
             }
+            String gemCookies = chatCookieManager.getCookie(GEMINI_ORIGIN);
+            return gemCookies != null && (gemCookies.contains("SID=") || gemCookies.contains("__Secure-1PSID="));
         } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private String initialGeminiUrl() {
+        if (hasGoogleAuthCookie()) {
+            // Already signed in: jump straight to /app (HTTP 200 direct, clean new chat)
+            return GEMINI_APP_URL;
         }
         return GEMINI_ROOT_URL;
+    }
+
+    private String initialAntigravityUrl() {
+        if (hasGoogleAuthCookie()) {
+            // Already signed in: jump straight to /remote so server preloads Mc2QKe in parallel and skips SIH86 redirect.
+            // Never cold-start directly into an ephemeral /r/<uuid> that might be offline.
+            return ANTIGRAVITY_REMOTE_URL;
+        }
+        return ANTIGRAVITY_URL;
+    }
+
+    private static boolean isResumableAntigravityUrl(String url) {
+        if (url == null || !url.startsWith(ANTIGRAVITY_ORIGIN)) return false;
+        String path = Uri.parse(url).getPath();
+        if (path == null) return false;
+        if (path.startsWith("/oauth") || path.startsWith("/continue")
+                || path.startsWith("/verification-continue")
+                || path.startsWith("/appeal")
+                || path.startsWith("/plugin-connect-unavailable")
+                || path.startsWith("/r/")) {
+            return false;
+        }
+        return path.equals("/remote") || path.startsWith("/remote/")
+                || path.equals("/environments");
     }
 
     private static boolean isAppOriginUrl(String url) {
@@ -908,7 +1023,8 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             wv.stopLoading();
             wv.loadUrl(cur);
         } else if (activeTab == TAB_ANTIGRAVITY && antigravityWebView != null) {
-            antigravityWebView.loadUrl(lastAntigravityUrl != null ? lastAntigravityUrl : ANTIGRAVITY_URL);
+            antigravityWebView.loadUrl(isResumableAntigravityUrl(lastAntigravityUrl)
+                    ? lastAntigravityUrl : initialAntigravityUrl());
         } else {
             startInitialLoad();
         }
@@ -1151,11 +1267,18 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        // Strictly reclaim ONLY BACKGROUND_IDLE Antigravity instances; NEVER kill BACKGROUND_ACTIVE tasks
+        // Strictly reclaim ONLY BACKGROUND_IDLE Antigravity instances under genuine memory pressure.
+        // Never reclaim on TRIM_MEMORY_UI_HIDDEN (20) so brief app switches do not force cold-reloading ~18MB JS.
+        // Note: TRIM_MEMORY_RUNNING_CRITICAL=15 < TRIM_MEMORY_UI_HIDDEN=20 < TRIM_MEMORY_COMPLETE=80.
         if (agState == AntigravityState.BACKGROUND_IDLE && !isAntigravityBusy()) {
-            if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
-                    || (!isForeground && level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)) {
-                Log.i(TAG, "[onTrimMemory] level=" + level + "; reclaiming idle Antigravity WebView");
+            long idleElapsed = agIdleSinceMs > 0L
+                    ? (android.os.SystemClock.elapsedRealtime() - agIdleSinceMs) : 0L;
+            boolean critical = (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+                    || (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE);
+            boolean sustainedLow = (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+                    && idleElapsed >= AG_LOW_MEM_MIN_IDLE_MS;
+            if (critical || sustainedLow) {
+                Log.i(TAG, "[onTrimMemory] level=" + level + " idleMs=" + idleElapsed + "; reclaiming idle Antigravity WebView");
                 reclaimAntigravityWebView(false);
             }
         }

@@ -22,9 +22,9 @@ CHECKS = 0
 
 
 def strip_comments(src):
-    # Strip /* ... */ and // ... comments while keeping string literals intact enough for static checks
+    # Strip /* ... */ and // ... comments while keeping https:// URLs intact
     src = re.sub(r"/\*[\s\S]*?\*/", "", src)
-    src = re.sub(r"(?m)//.*$", "", src)
+    src = re.sub(r"(?m)(?<!:)//.*$", "", src)
     return src
 
 
@@ -60,8 +60,8 @@ def main():
     # 1. Gradle identity & version
     gradle = read_text("app/build.gradle")
     check('applicationId "com.blaze.geminiftl.pro"' in gradle, "applicationId preserved as com.blaze.geminiftl.pro")
-    check("versionCode 20000" in gradle, "versionCode bumped to 20000")
-    check('versionName "2.0.0"' in gradle, 'versionName bumped to "2.0.0"')
+    check("versionCode 20001" in gradle, "versionCode bumped to 20001")
+    check('versionName "2.0.1"' in gradle, 'versionName bumped to "2.0.1"')
     check("signingConfigs.ci" in gradle, "fixed CI signingConfig preserved")
 
     # 2. Rebranding check
@@ -138,6 +138,12 @@ def main():
           "MainActivity arms TaskMonitorService in onUserLeaveHint/onPause (Android 15 FGS safe)")
     check("agState == AntigravityState.BACKGROUND_IDLE" in main_code,
           "onTrimMemory only reclaims BACKGROUND_IDLE Antigravity WebView")
+    check("TRIM_MEMORY_UI_HIDDEN" not in main_code,
+          "onTrimMemory does NOT reclaim Antigravity on TRIM_MEMORY_UI_HIDDEN")
+    check("ANTIGRAVITY_SUBFRAME_ORIGIN" in main_code and "https://antigravity.static.usercontent.goog" in main_code,
+          "MainActivity uses exact dual-origin allowlist for Antigravity subframe bridge")
+    check("https://antigravity.google.com/remote" in main_code,
+          "MainActivity jumps directly to /remote when signed in")
     check("setRendererPriorityPolicy(" in main_code, "Dual WebView uses setRendererPriorityPolicy")
 
     switcher_java = read_text("app/src/main/java/com/blaze/geminiftl/OrbitSwitcherView.java")
@@ -162,13 +168,18 @@ def main():
     notify_js = strip_comments(read_text("app/src/main/assets/notify_bridge.js"))
     check("return 'granted'" in notify_js and "Promise.resolve('granted')" in notify_js,
           "notify_bridge.js sets Notification.permission='granted' and requestPermission() -> Promise.resolve('granted')")
+    check("antigravity.static.usercontent.goog" in notify_js and "ancestorOrigins" in notify_js,
+          "notify_bridge.js allows verified antigravity.static.usercontent.goog subframe")
     check("setInterval" not in notify_js, "notify_bridge.js uses zero setInterval polling")
 
     ag_js = strip_comments(read_text("app/src/main/assets/antigravity_state.js"))
     check("WrappedWebSocket.prototype = OrigWebSocket.prototype" in ag_js
           and "WrappedWebSocket.OPEN = OrigWebSocket.OPEN" in ag_js
-          and "WrappedEventSource.prototype = OrigEventSource.prototype" in ag_js,
-          "antigravity_state.js preserves WebSocket/EventSource prototypes & static constants")
+          and "WrappedEventSource.prototype = OrigEventSource.prototype" in ag_js
+          and "WrappedRTC.prototype = OrigRTC.prototype" in ag_js,
+          "antigravity_state.js preserves WebSocket/EventSource/RTCPeerConnection prototypes & static constants")
+    check("antigravity.static.usercontent.goog" in ag_js and "ancestorOrigins" in ag_js,
+          "antigravity_state.js supports verified antigravity.static.usercontent.goog subframe")
     check("setInterval" not in ag_js, "antigravity_state.js uses zero setInterval polling")
 
     # 6. Icon asset verification

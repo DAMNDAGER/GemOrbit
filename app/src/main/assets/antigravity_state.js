@@ -1,8 +1,17 @@
 (function () {
   'use strict';
-  if (window.top !== window || window.__gemOrbitAgState) return;
-  if (location.origin !== 'https://antigravity.google.com') return;
+  if (window.__gemOrbitAgState) return;
+  var isTop = window.top === window && location.origin === 'https://antigravity.google.com';
+  var isAgSubframe = false;
+  if (!isTop && window.top !== window && location.origin === 'https://antigravity.static.usercontent.goog') {
+    var anc = location.ancestorOrigins;
+    if (anc && anc.length && anc[anc.length - 1] === 'https://antigravity.google.com') {
+      isAgSubframe = true;
+    }
+  }
+  if (!isTop && !isAgSubframe) return;
   window.__gemOrbitAgState = true;
+  var frameRole = isTop ? 'top' : 'sub';
 
   function post(payload) {
     try {
@@ -13,9 +22,11 @@
     } catch (e) {}
   }
 
-  // ---- Signal 1: Read-only, non-invasive WebSocket & EventSource activity tracker
+  // ---- Signal 1: Read-only, non-invasive WebSocket, EventSource & WebRTC activity tracker
   var openSockets = 0;
   var openEventSources = 0;
+  var openRtcPeers = 0;
+  var openDataChannels = 0;
   var lastSocketActivityTs = 0;
 
   try {
@@ -101,6 +112,90 @@
     }
   } catch (e) {}
 
+  try {
+    var OrigRTC = window.RTCPeerConnection;
+    if (typeof OrigRTC === 'function') {
+      var trackChannel = function (dc) {
+        if (!dc || dc.__gemOrbitTracked) return;
+        dc.__gemOrbitTracked = true;
+        var counted = false;
+        var inc = function () {
+          if (!counted) {
+            counted = true;
+            openDataChannels++;
+            lastSocketActivityTs = Date.now();
+            scheduleInspect();
+          }
+        };
+        var dec = function () {
+          if (counted) {
+            counted = false;
+            openDataChannels = Math.max(0, openDataChannels - 1);
+            scheduleInspect();
+          }
+        };
+        if (dc.readyState === 'open') inc();
+        dc.addEventListener('open', inc);
+        dc.addEventListener('message', function () {
+          lastSocketActivityTs = Date.now();
+        });
+        dc.addEventListener('close', dec);
+        dc.addEventListener('error', dec);
+      };
+
+      var WrappedRTC = function () {
+        var pc = arguments.length > 1
+          ? new OrigRTC(arguments[0], arguments[1])
+          : (arguments.length === 1 ? new OrigRTC(arguments[0]) : new OrigRTC());
+        try {
+          var counted = false;
+          var syncState = function () {
+            var st = pc.connectionState || pc.iceConnectionState || '';
+            var active = st === 'connected' || st === 'completed';
+            if (active && !counted) {
+              counted = true;
+              openRtcPeers++;
+              lastSocketActivityTs = Date.now();
+              scheduleInspect();
+            } else if (!active && counted && (st === 'disconnected' || st === 'failed' || st === 'closed')) {
+              counted = false;
+              openRtcPeers = Math.max(0, openRtcPeers - 1);
+              scheduleInspect();
+            }
+          };
+          pc.addEventListener('connectionstatechange', syncState);
+          pc.addEventListener('iceconnectionstatechange', syncState);
+          pc.addEventListener('datachannel', function (ev) {
+            if (ev && ev.channel) trackChannel(ev.channel);
+          });
+          if (typeof pc.createDataChannel === 'function') {
+            var origCreateDc = pc.createDataChannel;
+            pc.createDataChannel = function () {
+              var dc = origCreateDc.apply(this, arguments);
+              try { trackChannel(dc); } catch (e) {}
+              return dc;
+            };
+          }
+          if (typeof pc.close === 'function') {
+            var origClose = pc.close;
+            pc.close = function () {
+              if (counted) {
+                counted = false;
+                openRtcPeers = Math.max(0, openRtcPeers - 1);
+                scheduleInspect();
+              }
+              return origClose.apply(this, arguments);
+            };
+          }
+        } catch (e) {}
+        return pc;
+      };
+      WrappedRTC.prototype = OrigRTC.prototype;
+      Object.setPrototypeOf(WrappedRTC, OrigRTC);
+      window.RTCPeerConnection = WrappedRTC;
+    }
+  } catch (e) {}
+
   // ---- Signal 2: Lightweight DOM semantic state observer (zero setInterval)
   var RE_APPROVE_BTN = /^(?:allow|approve|confirm|accept|permit|proceed|run|allow\s+once|allow\s+always|continue|允许|批准|确认|同意|允许一次|始终允许|继续|允許|確認)$/i;
   var RE_NEEDS_YOU = /(?:needs\s+you|waiting\s+for\s+(?:you|approval|confirmation)|action\s+required|approval\s+required|等待确认|需要你|待确认|等待授權|需要您)/i;
@@ -182,7 +277,13 @@
       if (needsYou && running && remoteControl) break;
     }
 
+    if (openRtcPeers > 0 || openDataChannels > 0) {
+      remoteControl = true;
+    }
+
     var transportActive = (openEventSources > 0) ||
+      (openRtcPeers > 0) ||
+      (openDataChannels > 0) ||
       (openSockets > 0 && (Date.now() - lastSocketActivityTs < 45000));
 
     var changed = remoteControl !== lastState.remoteControl ||
@@ -203,6 +304,7 @@
       post({
         type: 'tab_state',
         tab: 'antigravity',
+        frame: frameRole,
         remoteControl: remoteControl,
         running: running,
         needsYou: needsYou,
@@ -248,7 +350,42 @@
     }, 800);
   }
 
+  // Report Angular SPA route changes from top frame so MainActivity tracks current URL
+  var lastReportedUrl = '';
+  function reportUrl() {
+    if (!isTop) return;
+    var href = location.href || '';
+    if (href && href !== lastReportedUrl) {
+      lastReportedUrl = href;
+      post({ type: 'ag_url', tab: 'antigravity', url: href });
+    }
+  }
+  if (isTop) {
+    try {
+      var origPush = history.pushState;
+      if (typeof origPush === 'function') {
+        history.pushState = function () {
+          var r = origPush.apply(this, arguments);
+          setTimeout(reportUrl, 50);
+          return r;
+        };
+      }
+      var origReplace = history.replaceState;
+      if (typeof origReplace === 'function') {
+        history.replaceState = function () {
+          var r = origReplace.apply(this, arguments);
+          setTimeout(reportUrl, 50);
+          return r;
+        };
+      }
+      window.addEventListener('popstate', function () {
+        setTimeout(reportUrl, 50);
+      });
+    } catch (e) {}
+  }
+
   function start() {
+    reportUrl();
     inspectAntigravity();
     document.addEventListener('visibilitychange', inspectAntigravity);
     if (document.documentElement) {

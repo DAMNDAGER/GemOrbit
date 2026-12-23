@@ -1,11 +1,19 @@
 (function () {
   'use strict';
-  if (window.top !== window || window.__gemOrbitNotifyBridge) return;
+  if (window.__gemOrbitNotifyBridge) return;
   var origin = location.origin;
   var tab = '';
-  if (origin === 'https://gemini.google.com') tab = 'gemini';
-  else if (origin === 'https://antigravity.google.com') tab = 'antigravity';
-  else return;
+  if (window.top === window) {
+    if (origin === 'https://gemini.google.com') tab = 'gemini';
+    else if (origin === 'https://antigravity.google.com') tab = 'antigravity';
+    else return;
+  } else if (origin === 'https://antigravity.static.usercontent.goog') {
+    var anc = location.ancestorOrigins;
+    if (!anc || !anc.length || anc[anc.length - 1] !== 'https://antigravity.google.com') return;
+    tab = 'antigravity';
+  } else {
+    return;
+  }
   window.__gemOrbitNotifyBridge = true;
 
   function post(payload) {
