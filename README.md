@@ -2,45 +2,28 @@
 
 # GemOrbit
 
-**极简、秒切、极致省内存的 Google Gemini + Antigravity 安卓轻量二合一客户端**  
-*A lightweight, privacy-first Android dual-WebView client for [Google Gemini](https://gemini.google.com) & [Google Antigravity](https://antigravity.google.com).*
+**免接入系统 Google 账号 · 零 GMS 依赖的 Gemini + Antigravity 轻量安卓客户端**  
+*A lightweight, zero-GMS Android dual-WebView client for [Google Gemini](https://gemini.google.com) & [Google Antigravity](https://antigravity.google.com) — no system Google account required.*
 
-[简体中文](#简体中文) · [English](#english) · [完整中文文档 (README.zh.md)](README.zh.md)
+**[English](README.md) | [简体中文](README.zh.md)**
 
 [![Build APK](https://github.com/DAMNDAGER/GemOrbit/actions/workflows/BuildFork.yml/badge.svg)](https://github.com/DAMNDAGER/GemOrbit/actions/workflows/BuildFork.yml)
 [![Release](https://img.shields.io/github/v/release/DAMNDAGER/GemOrbit?style=flat-square&label=release&color=9b72cb)](https://github.com/DAMNDAGER/GemOrbit/releases/latest)
 ![Android 5.0+](https://img.shields.io/badge/Android-5.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)
+![Zero GMS](https://img.shields.io/badge/GMS-Zero%20Required-4285F4?style=flat-square)
 [![License: GPLv3](https://img.shields.io/badge/license-GPLv3-blue?style=flat-square)](LICENSE)
 
 </div>
 
 ---
 
-## 简体中文
-
-**GemOrbit**（原 `Gemini-Lite-Pro` 原地升级更名）是一款轻量、开源、零第三方 SDK 的 Android 客户端，将 **Google Gemini** 与 **Google Antigravity** 融合于同一套原生 WebView 登录态中，遵循 **GPL-3.0** 协议。
-
-### 核心特性（v2.0.0）
-
-- **⚡ 弹性双 WebView 架构（冷启动纯单核 + 0ms 秒切 + 智能内存回收）**
-  - **冷启动零额外开销**：启动时仅加载 `Gemini`，不预热 `Antigravity`，冷启动速度与内存占用与单页客户端一致。
-  - **共享原生登录态、零风控**：原生共享 `CookieManager`，免二次登录；严禁伪造桌面 UA / 篡改 Client Hints，严禁向 `accounts.google.com` 注入任何脚本。
-  - **右上边缘磁吸胶囊**：0dp 屏幕占用，自动半收折、深浅色 OLED 自适应、支持上下拖动与 Android 15 / 澎湃 OS 手势排除区（`setSystemGestureExclusionRects`），单击 0ms 秒切，长按管理后台提醒与一键释放内存；桌面图标支持长按直达 `Antigravity`。
-  - **空闲自动降级回单核**：切回 `Gemini` 后，若 `Antigravity` 无活跃 Remote Control 与运行中/待确认任务，4 分钟空闲倒计时或触发系统 `onTrimMemory` 时自动 `destroy()` 释放约 100–150MB 内存，退回轻量单核。
-- **🔔 低流量后台任务提醒（划掉必死 + 后台本地 VPN 守门）**
-  - **零轮询双通道**：通过 Origin 严格隔离的 `window.Notification` 桥接 + 后台低频 DOM 跃迁兜底，及时推送 `Antigravity` 授权确认（`Needs you`）/ 任务完成与 `Gemini Agent` 提醒，点击通知直切对应页面。
-  - **按需前台保活 & 划掉必死**：仅在开启提醒且存在活跃任务切后台时按需挂起低优先级静音通知，回前台即自动撤掉；Service 声明 `android:stopWithTask="true"` + `START_NOT_STICKY` + `onTaskRemoved()` 瞬间自停，**零开机自启、零 WorkManager / JobScheduler / AlarmManager**。
-  - **后台本地 VPN 守门**：冷启动零 VPN 联网检测；仅在后台保活期间纯本地监听 `TRANSPORT_VPN`（0ms、0 流量），VPN 断开立即停止保活并冻结后台 WebView。
-- **✨ 纯净阅读与类原生体验**
-  - 静默清理推广横幅（`clean_promos.js`）、Material 3 侧边栏下拉刷新、数学公式感知 Quote Chip 引用、深浅色代码块行号与全屏阅读、120Hz 节流状态栏取色。
-- **📦 无缝覆盖升级**
-  - 严格保留包名 `com.blaze.geminiftl.pro` 与固定 Release 签名密钥，从旧版 `v1.0.10` 直接覆盖安装即可升级为 **GemOrbit**，完整保留登录 Cookie。
-
-### 下载与安装
-
-1. 前往 [Releases](https://github.com/DAMNDAGER/GemOrbit/releases) 下载 `GemOrbit-v2.0.0.apk` 并直接覆盖安装。
-2. 如使用分应用代理（如 FlClash），勾选 **`GemOrbit`（`com.blaze.geminiftl.pro`）** 即可。
-3. 长按屏幕边缘的**磁吸切换胶囊**可一键开启「按需后台任务提醒」或随时释放 `Antigravity` 内存。
+> ### No System Google Account / Zero GMS Required
+>
+> **Use Google Gemini & Antigravity without binding a Google account to your phone or installing Google Play Services.**
+>
+> 1. **Out-of-the-Box on De-Googled & Domestic ROMs:** Log in directly via web inside an isolated WebView sandbox — no system-level Google account binding, no Google Play Framework (GSF/GMS), and no Play Store required.
+> 2. **Single Login, Dual-App Switch, Zero GMS Tracking:** `Gemini` and `Antigravity` share the same in-app `CookieManager` session. Log in once and switch in 0ms, with zero system-level GMS background residency or cross-app account tracking.
+> 3. **Low-Data Background Alerts Without FCM:** On-demand monitoring delivers task notifications even in environments without Firebase Cloud Messaging (FCM). Swipe the app away from recents to kill it completely — never auto-starts.
 
 ---
 
@@ -50,14 +33,33 @@
 
 ### Key Highlights (v2.0.0)
 
+- **Zero GMS & Isolated Sandbox Login:**
+  - Works on any Android 5.0+ device, including domestic ROMs (HyperOS, ColorOS, OriginOS, etc.) and de-Googled devices (GrapheneOS, LineageOS without GApps).
+  - Strictly preserves native WebView identity — zero UA/Client Hints spoofing and zero script injection on `accounts.google.com`.
 - **Elastic Dual-WebView Architecture:**
-  - **Single-Core Cold Start:** Only initializes `Gemini` at launch; `Antigravity` is lazily instantiated on first switch with shared native `CookieManager` sessions and strict origin isolation (zero scripts on `accounts.google.com`, zero UA/Client Hints spoofing).
+  - **Single-Core Cold Start:** Only initializes `Gemini` at launch; `Antigravity` is lazily instantiated on first switch with shared native `CookieManager` sessions.
   - **Magnetic Edge Switcher Pill:** Zero vertical screen cost, auto-tucks and adapts to OLED light/dark surfaces, supports drag-to-dock with API 29+ `setSystemGestureExclusionRects()` so it never conflicts with edge-swipe back, and exposes a long-press menu + launcher shortcut.
   - **Smart Idle Reclamation:** Automatically lowers background renderer priority and destroys idle `Antigravity` instances after 4 minutes (or `onTrimMemory` when `BACKGROUND_IDLE`), reclaiming ~100–150MB while never killing active tasks.
-- **Low-Data Background Task Alerts (Swipe-to-Kill Guaranteed):**
+- **Low-Data Background Task Alerts (No FCM, Swipe-to-Kill):**
   - **Zero-Polling Dual Channel:** Origin-restricted `window.Notification` bridge + throttled background DOM transition fallback with deduplication & cooldown; tapping any alert switches directly to the target tab.
   - **On-Demand Foreground Service (`specialUse`):** Only runs while backgrounded with active tasks and stops immediately on returning to foreground, on task removal (`stopWithTask="true"`, `START_NOT_STICKY`, `onTaskRemoved()`), or when local `TRANSPORT_VPN` disconnects (0ms, 0 traffic). Zero boot receivers or background schedulers.
-- **Seamless In-Place Upgrade:** Keeps `applicationId "com.blaze.geminiftl.pro"` and fixed CI release signing key so upgrading from `v1.0.10` preserves all cookies.
+- **Seamless In-Place Upgrade:**
+  - Keeps `applicationId "com.blaze.geminiftl.pro"` and fixed CI release signing key so upgrading from `v1.0.10` preserves all cookies.
+
+### Minimal Permissions (8 Total)
+
+- `INTERNET`: Load Gemini and Antigravity web apps
+- `WRITE_EXTERNAL_STORAGE` (`maxSdkVersion="28"`): Save Blob files on Android 9 and below
+- `RECORD_AUDIO` / `MODIFY_AUDIO_SETTINGS`: Web voice input
+- `POST_NOTIFICATIONS`: Android 13+ task alert notifications (requested lazily on demand)
+- `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE`: On-demand background task monitoring (Android 14/15/16)
+- `ACCESS_NETWORK_STATE`: Local-only `TRANSPORT_VPN` disconnect listener while backgrounded
+
+### Download & Usage
+
+1. Download the latest `GemOrbit-v2.0.0.apk` from [Releases](https://github.com/DAMNDAGER/GemOrbit/releases) and install directly.
+2. If you use per-app proxy routing (e.g., FlClash), select **`GemOrbit` (`com.blaze.geminiftl.pro`)**.
+3. **Tap** the magnetic edge pill to switch between `Gemini` and `Antigravity`; **drag** vertically to reposition; **long-press** to toggle background task alerts, release `Antigravity` memory, or refresh the current page.
 
 ### Cloud Build & Signing (GitHub Actions)
 
