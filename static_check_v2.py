@@ -74,6 +74,27 @@ def main():
     check(">GemOrbit<" in strings_en, "strings.xml app_name updated to GemOrbit")
     check("Gemini-Lite" not in strings_en, "strings.xml has no leftover Gemini-Lite")
 
+    # Verify no locale strings.xml defines ExtraTranslation keys absent from default values/strings.xml
+    default_string_keys = {
+        el.attrib.get("name")
+        for el in ET.fromstring(strings_en).findall("string")
+        if el.attrib.get("name")
+    }
+    res_dir = os.path.join(ROOT, "app/src/main/res")
+    for entry in sorted(os.listdir(res_dir)):
+        if not entry.startswith("values-"):
+            continue
+        loc_strings = os.path.join(res_dir, entry, "strings.xml")
+        if not os.path.isfile(loc_strings):
+            continue
+        loc_keys = {
+            el.attrib.get("name")
+            for el in ET.parse(loc_strings).getroot().findall("string")
+            if el.attrib.get("name")
+        }
+        extra = sorted(loc_keys - default_string_keys)
+        check(not extra, f"{entry}/strings.xml has no ExtraTranslation keys (extra={extra})")
+
     for loc in ("en-US", "zh-CN", "zh-TW"):
         title = read_text(f"fastlane/metadata/android/{loc}/title.txt").strip()
         check(title == "GemOrbit", f"fastlane {loc} title.txt == GemOrbit")
