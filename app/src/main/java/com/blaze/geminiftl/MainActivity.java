@@ -29,10 +29,6 @@ import android.content.res.ColorStateList;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaScannerConnection;
-import android.net.ConnectivityManager;
-import android.net.Network;
-import android.net.NetworkCapabilities;
-import android.net.NetworkRequest;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -124,18 +120,12 @@ public class MainActivity extends Activity {
     private boolean focusPromptPending = false;
     private boolean isForeground = false;
     private boolean hasLoadedOnce = false;
-    private boolean waitingForVpn = false;
-    private boolean bypassVpnCheck = false;
     private boolean mainFrameError = false;
     private boolean splashVisible = false;
     private String lastRequestedUrl = null;
     private String failedUrl = null;
     private String pendingRecoveryUrl = null;
 
-    // VPN transport monitoring (zero privacy data; checks only Android standard TRANSPORT_VPN)
-    private volatile boolean vpnConnected = false;
-    private ConnectivityManager.NetworkCallback vpnCallback;
-    private boolean vpnCallbackRegistered = false;
     private Object backInvokedCallback;
 
     // System bar color sync (throttled for 120Hz displays to avoid GPU readback jank)
@@ -145,11 +135,6 @@ public class MainActivity extends Activity {
     private final Runnable splashTimeout = this::dismissSplash;
     private final Runnable progressTimeout = () -> {
         if (loadingProgress != null) loadingProgress.setVisibility(View.GONE);
-    };
-    private final Runnable vpnLostBgExit = () -> {
-        if (!isForeground && !isVpnNow() && !bypassVpnCheck) {
-            finish();
-        }
     };
     private android.graphics.Bitmap barPixel;
     private boolean barSampling = false;
@@ -205,7 +190,6 @@ public class MainActivity extends Activity {
         chatCookieManager.setAcceptCookie(true);
 
         configureWebView(chatWebView);
-        registerVpnMonitor();
 
         // Android 13+ / 15 predictive back gesture support (HyperOS 2 edge-swipe back)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -216,12 +200,7 @@ public class MainActivity extends Activity {
         }
 
         focusPromptPending = isAssistIntent(getIntent());
-        if (isVpnNow()) {
-            startInitialLoad();
-        } else {
-            waitingForVpn = true;
-            showVpnOverlay();
-        }
+        startInitialLoad();
     }
 
     private void configureWebView(WebView wv) {
@@ -237,7 +216,7 @@ public class MainActivity extends Activity {
         wv.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onProgressChanged(WebView view, int newProgress) {
-                if (loadingProgress != null && !waitingForVpn) {
+                if (loadingProgress != null) {
                     if (newProgress >= 96) {
                         barHandler.removeCallbacks(progressTimeout);
                         loadingProgress.setVisibility(View.GONE);
@@ -332,7 +311,7 @@ public class MainActivity extends Activity {
                 if (url != null && !isGeminiUrl(url)) {
                     dismissSplash();
                 }
-                if (loadingProgress != null && !waitingForVpn) {
+                if (loadingProgress != null) {
                     loadingProgress.setVisibility(View.VISIBLE);
                     loadingProgress.setProgress(12);
                     barHandler.removeCallbacks(progressTimeout);
@@ -371,12 +350,7 @@ public class MainActivity extends Activity {
                 dismissSplash();
                 barHandler.removeCallbacks(progressTimeout);
                 if (loadingProgress != null) loadingProgress.setVisibility(View.GONE);
-                if (!isVpnNow() && !bypassVpnCheck) {
-                    waitingForVpn = true;
-                    showVpnOverlay();
-                } else {
-                    showErrorOverlay(desc);
-                }
+                showErrorOverlay(desc);
             }
 
             @TargetApi(Build.VERSION_CODES.O)
@@ -495,14 +469,9 @@ public class MainActivity extends Activity {
             chatWebView.onPause();
             return;
         }
-        if (isVpnNow() || bypassVpnCheck) {
-            hideStatusOverlay();
-            showSplash();
-            chatWebView.loadUrl(resumeUrl);
-        } else {
-            waitingForVpn = true;
-            showVpnOverlay();
-        }
+        hideStatusOverlay();
+        showSplash();
+        chatWebView.loadUrl(resumeUrl);
     }
 
     private String initialUrl() {
@@ -522,7 +491,6 @@ public class MainActivity extends Activity {
     }
 
     private void startInitialLoad() {
-        waitingForVpn = false;
         mainFrameError = false;
         hideStatusOverlay();
         showSplash();
@@ -577,88 +545,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ---- VPN transport awareness (standard Android ConnectivityManager, zero personal/device info)
-
-    private void registerVpnMonitor() {
-        vpnConnected = isVpnActive(null);
-        ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-        if (cm == null) return;
-        try {
-            NetworkRequest req = new NetworkRequest.Builder()
-                    .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
-                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                    .build();
-            vpnCallback = new ConnectivityManager.NetworkCallback() {
-                @Override
-                public void onAvailable(Network network) {
-                    vpnConnected = true;
-                    bypassVpnCheck = false;
-                    barHandler.removeCallbacks(vpnLostBgExit);
-                    runOnUiThread(() -> {
-                        if (isForeground && waitingForVpn) {
-                            startInitialLoad();
-                        }
-                    });
-                }
-
-                @Override
-                public void onLost(Network network) {
-                    vpnConnected = isVpnActive(network);
-                    if (!vpnConnected && !isForeground && !bypassVpnCheck) {
-                        barHandler.removeCallbacks(vpnLostBgExit);
-                        barHandler.postDelayed(vpnLostBgExit, 15000);
-                    }
-                }
-            };
-            cm.registerNetworkCallback(req, vpnCallback);
-            vpnCallbackRegistered = true;
-        } catch (Exception e) {
-            Log.w(TAG, "[registerVpnMonitor]", e);
-        }
-    }
-
-    private void unregisterVpnMonitor() {
-        if (!vpnCallbackRegistered || vpnCallback == null) return;
-        vpnCallbackRegistered = false;
-        try {
-            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-            if (cm != null) cm.unregisterNetworkCallback(vpnCallback);
-        } catch (Exception ignored) {
-        }
-        vpnCallback = null;
-    }
-
-    private boolean isVpnActive(Network excluded) {
-        ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-        if (cm == null) return false;
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                Network active = cm.getActiveNetwork();
-                if (active != null && !active.equals(excluded)) {
-                    NetworkCapabilities caps = cm.getNetworkCapabilities(active);
-                    if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return true;
-                }
-            }
-            @SuppressWarnings("deprecation")
-            Network[] all = cm.getAllNetworks();
-            if (all != null) {
-                for (Network net : all) {
-                    if (net == null || net.equals(excluded)) continue;
-                    NetworkCapabilities caps = cm.getNetworkCapabilities(net);
-                    if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return true;
-                }
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "[isVpnActive]", e);
-        }
-        return false;
-    }
-
-    private boolean isVpnNow() {
-        return vpnConnected || isVpnActive(null);
-    }
-
-    // ---- Native splash skeleton & status overlays
+    // ---- Native splash skeleton & network-error overlay
 
     private void showSplash() {
         if (splashOverlay == null) return;
@@ -687,43 +574,13 @@ public class MainActivity extends Activity {
                 .start();
     }
 
-    private void showVpnOverlay() {
-        dismissSplash();
-        if (loadingProgress != null) loadingProgress.setVisibility(View.GONE);
-        if (statusOverlay == null) return;
-        statusTitle.setText(R.string.vpn_title);
-        statusMessage.setText(R.string.vpn_message);
-        statusPrimaryBtn.setText(R.string.vpn_retry);
-        statusPrimaryBtn.setOnClickListener(v -> {
-            if (isVpnNow()) {
-                startInitialLoad();
-            } else {
-                Toast.makeText(context, R.string.vpn_still_off, Toast.LENGTH_SHORT).show();
-            }
-        });
-        statusSecondaryBtn.setText(R.string.vpn_continue_anyway);
-        statusSecondaryBtn.setVisibility(View.VISIBLE);
-        statusSecondaryBtn.setOnClickListener(v -> {
-            bypassVpnCheck = true;
-            startInitialLoad();
-        });
-        statusOverlay.setVisibility(View.VISIBLE);
-    }
-
     private void showErrorOverlay(String detail) {
         if (statusOverlay == null) return;
         statusTitle.setText(R.string.net_error_title);
         String base = getString(R.string.net_error_message);
         statusMessage.setText(detail != null && !detail.isEmpty() ? base + "\n(" + detail + ")" : base);
         statusPrimaryBtn.setText(R.string.net_error_retry);
-        statusPrimaryBtn.setOnClickListener(v -> {
-            if (!isVpnNow() && !bypassVpnCheck) {
-                waitingForVpn = true;
-                showVpnOverlay();
-            } else {
-                startInitialLoad();
-            }
-        });
+        statusPrimaryBtn.setOnClickListener(v -> startInitialLoad());
         statusSecondaryBtn.setVisibility(View.GONE);
         statusOverlay.setVisibility(View.VISIBLE);
     }
@@ -782,7 +639,6 @@ public class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         isForeground = true;
-        barHandler.removeCallbacks(vpnLostBgExit);
         if (chatWebView != null) {
             chatWebView.onResume();
             if (loadingProgress != null && loadingProgress.getVisibility() == View.VISIBLE
@@ -794,19 +650,9 @@ public class MainActivity extends Activity {
         if (pendingRecoveryUrl != null) {
             String url = pendingRecoveryUrl;
             pendingRecoveryUrl = null;
-            if (isVpnNow() || bypassVpnCheck) {
-                hideStatusOverlay();
-                showSplash();
-                if (chatWebView != null) chatWebView.loadUrl(url);
-            } else {
-                failedUrl = url;
-                waitingForVpn = true;
-                showVpnOverlay();
-            }
-            return;
-        }
-        if (waitingForVpn && isVpnNow()) {
-            startInitialLoad();
+            hideStatusOverlay();
+            showSplash();
+            if (chatWebView != null) chatWebView.loadUrl(url);
         }
     }
 
@@ -831,13 +677,7 @@ public class MainActivity extends Activity {
         barSampling = false;
         if (chatCookieManager != null) chatCookieManager.flush();
         if (chatWebView != null) {
-            // Pause rendering/animations safely in background without calling process-global pauseTimers()
-            // (pauseTimers() can stall Angular Zone.js and streaming requests when returning from pickers or app switches)
             chatWebView.onPause();
-        }
-        if (!isVpnNow() && !bypassVpnCheck) {
-            barHandler.removeCallbacks(vpnLostBgExit);
-            barHandler.postDelayed(vpnLostBgExit, 15000);
         }
         super.onStop();
     }
@@ -848,7 +688,6 @@ public class MainActivity extends Activity {
         barHandler.removeCallbacks(barSampler);
         barHandler.removeCallbacks(splashTimeout);
         barHandler.removeCallbacks(progressTimeout);
-        barHandler.removeCallbacks(vpnLostBgExit);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
             try {
                 getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
@@ -857,7 +696,6 @@ public class MainActivity extends Activity {
             }
             backInvokedCallback = null;
         }
-        unregisterVpnMonitor();
         if (chatWebView != null) {
             if (rootContainer != null) rootContainer.removeView(chatWebView);
             try {
@@ -874,23 +712,18 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         if (intent != null && ACTION_RELOAD.equals(intent.getAction())) {
-            if (!isVpnNow() && !bypassVpnCheck) {
-                waitingForVpn = true;
-                showVpnOverlay();
+            hideStatusOverlay();
+            String cur = chatWebView != null ? chatWebView.getUrl() : null;
+            if (cur != null && cur.startsWith("http")) {
+                chatWebView.stopLoading();
+                chatWebView.loadUrl(cur);
             } else {
-                hideStatusOverlay();
-                String cur = chatWebView != null ? chatWebView.getUrl() : null;
-                if (cur != null && cur.startsWith("http")) {
-                    chatWebView.stopLoading();
-                    chatWebView.loadUrl(cur);
-                } else {
-                    startInitialLoad();
-                }
+                startInitialLoad();
             }
             return;
         }
         if (isAssistIntent(intent) && chatWebView != null) {
-            if (hasLoadedOnce && !waitingForVpn) focusPrompt();
+            if (hasLoadedOnce) focusPrompt();
             else focusPromptPending = true;
         }
     }
@@ -1155,12 +988,11 @@ public class MainActivity extends Activity {
         return super.dispatchKeyEvent(event);
     }
 
-    // Back closes open sidebar/menu/dialog first, then navigates history.
-    // On root page: if VPN is active and page is loaded, freeze in background (instant next open);
-    // if VPN is off, finish completely so the app never lingers in background without VPN.
+    // Back closes open sidebar/menu/dialog first, then navigates history,
+    // and finally moves the task to background for instant warm resume.
     private void handleBack() {
         if (statusOverlay != null && statusOverlay.getVisibility() == View.VISIBLE) {
-            if (hasLoadedOnce && isVpnNow() && !mainFrameError) {
+            if (hasLoadedOnce && !mainFrameError) {
                 hideStatusOverlay();
             } else {
                 finish();
@@ -1175,7 +1007,7 @@ public class MainActivity extends Activity {
             if ("true".equals(value)) return;
             if (chatWebView != null && chatWebView.canGoBack() && !"about:blank".equals(chatWebView.getUrl())) {
                 chatWebView.goBack();
-            } else if (hasLoadedOnce && isVpnNow()) {
+            } else if (hasLoadedOnce) {
                 moveTaskToBack(true);
             } else {
                 finish();

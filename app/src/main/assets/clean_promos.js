@@ -222,11 +222,19 @@
     return window.matchMedia('(max-width: 840px)').matches;
   }
 
-  var KNOWN_SIDEBAR_SEL = '.mat-drawer-opened,bard-sidenav,mat-sidenav,mat-drawer,nav,aside,[role="navigation"],[data-test-id*="side" i]';
+  var KNOWN_SIDEBAR_SEL = '.mat-drawer-opened,bard-sidenav,mat-sidenav,mat-drawer,[role="navigation"],[data-test-id*="side" i]';
+  var SIDEBAR_LANDMARK_SEL = 'a[href*="/SignOutOptions"],[data-test-id="conversation"],a[href*="/app/"]';
   var CHAT_WORKSPACE_SEL = 'chat-window,conversation-container,input-area-v2,rich-textarea,.ql-editor,model-response';
+
+  function isInsideDialog(el) {
+    if (!el) return false;
+    if (el.matches && el.matches('[role="dialog"],[aria-modal="true"]')) return true;
+    return !!(el.closest && el.closest('[role="dialog"],[aria-modal="true"]'));
+  }
 
   function isLeftOverlayPanel(el, vw, vh) {
     if (!el || el === document.body || el === document.documentElement) return false;
+    if (isInsideDialog(el)) return false;
     if (el.matches && el.matches('main,chat-window,conversation-container,input-area-v2,rich-textarea')) return false;
     var r = el.getBoundingClientRect();
     if (r.left > 24 || r.top > 72) return false;
@@ -236,16 +244,13 @@
     if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
     // Never mistake the main chat workspace container for a sidebar drawer
     if (el.querySelector && el.querySelector(CHAT_WORKSPACE_SEL)) return false;
-    // For near-full-width drawers (e.g. redesigned Agent mobile sidebar at 100% width), verify drawer/overlay semantics
-    if (r.width > vw * 0.92) {
-      var isKnown = el.matches && el.matches(KNOWN_SIDEBAR_SEL + ',[role="dialog"]');
-      var isPositioned = cs.position === 'fixed' || cs.position === 'absolute';
-      var hasSidebarLandmark = !!(el.querySelector && el.querySelector(
-        'a[href*="/SignOutOptions"],[data-test-id="conversation"],a[href*="/app/"],button[aria-label*="close" i],button[aria-label*="关闭"],button[aria-label*="收起"],button[aria-label*="關閉"]'
-      ));
-      if (!isKnown && !isPositioned && !hasSidebarLandmark) return false;
+    var isKnown = !!(el.matches && el.matches(KNOWN_SIDEBAR_SEL));
+    var hasLandmark = !!(el.querySelector && el.querySelector(SIDEBAR_LANDMARK_SEL));
+    // Near-full-width drawers (e.g. redesigned Agent mobile sidebar) MUST contain real sidebar landmarks
+    if (r.width > vw * 0.90) {
+      return hasLandmark || isKnown;
     }
-    return true;
+    return isKnown || hasLandmark;
   }
 
   function findOpenSidebar() {
@@ -253,19 +258,17 @@
     var vw = window.innerWidth || 360;
     var vh = window.innerHeight || 640;
 
-    // 1. Known drawer / navigation elements
+    // 1. Known drawer / navigation elements (never dialogs/modals like Memory Summary)
     var known = document.querySelectorAll(KNOWN_SIDEBAR_SEL);
     for (var i = 0; i < known.length; i++) {
       if (isLeftOverlayPanel(known[i], vw, vh)) return known[i];
     }
 
-    // 2. Geometric fallback for redesigned Agent sidebar (including full-width mobile overlay drawers)
-    var anchors = document.querySelectorAll(
-      'a[href*="/SignOutOptions"],button[aria-label*="close" i],button[aria-label*="关闭"],button[aria-label*="收起"],button[aria-label*="關閉"],[data-test-id="conversation"],a[href*="/app/"]'
-    );
+    // 2. Geometric fallback strictly anchored on real sidebar landmarks (avatar / conversation list)
+    var anchors = document.querySelectorAll(SIDEBAR_LANDMARK_SEL);
     for (var j = 0; j < anchors.length; j++) {
       var cur = anchors[j];
-      if (!isVisible(cur)) continue;
+      if (!isVisible(cur) || isInsideDialog(cur)) continue;
       for (var d = 0; d < 12 && cur && cur !== document.body; d++, cur = cur.parentElement) {
         if (isLeftOverlayPanel(cur, vw, vh)) return cur;
       }
@@ -514,6 +517,8 @@
     var cur = location.href;
     if (cur === lastHref) return;
     lastHref = cur;
+    hideQuotePill();
+    removeQuoteCard();
     if (!isNarrowScreen()) return;
     if (Date.now() - lastSidebarClickTs < 2000 && findOpenSidebar()) {
       scheduleDrawerClose(false, 240);
@@ -541,50 +546,568 @@
     });
   } catch (e) {}
 
-  // ---- Passive wake-up for Gemini's 100% OFFICIAL native quote tooltip on touch text selection
-  // Zero custom UI, zero fake quote cards, zero Markdown ("> ") fallback, zero position changes.
-  // Android WebView touch selection fires selectionchange without desktop mouseup/pointerup;
-  // dispatching standard mouse completion events lets Gemini's own UI render its official native quote button.
-  var selWakeTimer = 0;
-  var lastWokenSel = '';
-  function onSelectionChange() {
-    clearTimeout(selWakeTimer);
-    selWakeTimer = setTimeout(function () {
-      selWakeTimer = 0;
-      if (document.hidden) return;
-      var sel = window.getSelection();
-      var text = sel ? sel.toString().trim() : '';
-      if (!text) {
-        lastWokenSel = '';
+  // ---- Helper: Page Dark Mode Detection
+  function isDarkPage() {
+    var els = [document.body, document.documentElement];
+    for (var i = 0; i < els.length; i++) {
+      if (!els[i]) continue;
+      try {
+        var m = getComputedStyle(els[i]).backgroundColor.match(/[\d.]+/g);
+        if (m && m.length >= 3 && (m.length < 4 || +m[3] > 0.5)) {
+          return 0.299 * +m[0] + 0.587 * +m[1] + 0.114 * +m[2] < 128;
+        }
+      } catch (e) {}
+    }
+    return !!(window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+  }
+
+  // ---- Material 3 Left Sidebar Pull-to-Refresh (strictly scoped to open sidebar at scrollTop <= 1)
+  var PTR_STYLE_ID = 'glp-ptr-style';
+  var ptrOrb = null;
+  var ptrSvg = null;
+  var ptrArc = null;
+  var ptrArrow = null;
+  var ptrRefreshing = false;
+  var ptr = null;
+  var PTR_CIRC = 56.55; // 2 * Math.PI * 9
+
+  function ensurePtrUi() {
+    if (!document.getElementById(PTR_STYLE_ID) && (document.head || document.documentElement)) {
+      var st = document.createElement('style');
+      st.id = PTR_STYLE_ID;
+      st.textContent = [
+        '@keyframes glp-ptr-spin{0%{transform:rotate(0deg)}100%{transform:rotate(360deg)}}',
+        '@keyframes glp-ptr-dash{0%{stroke-dasharray:8 57;stroke-dashoffset:0}50%{stroke-dasharray:42 57;stroke-dashoffset:-14}100%{stroke-dasharray:8 57;stroke-dashoffset:-56}}',
+        '#glp-ptr-orb{position:fixed;top:0;left:0;width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;pointer-events:none;z-index:2147483640;opacity:0;transform:translate3d(-50%,-56px,0);will-change:transform,opacity}',
+        '#glp-ptr-orb.glp-ptr-anim{transition:transform .24s cubic-bezier(.22,1,.36,1),opacity .2s ease}',
+        '#glp-ptr-orb.glp-ptr-spin svg{animation:glp-ptr-spin 1.15s linear infinite}',
+        '#glp-ptr-orb.glp-ptr-spin .glp-ptr-arc{animation:glp-ptr-dash 1.4s ease-in-out infinite}',
+        '#glp-ptr-orb.glp-ptr-spin .glp-ptr-arrow{opacity:0}'
+      ].join('\n');
+      (document.head || document.documentElement).appendChild(st);
+    }
+    if (!ptrOrb && document.documentElement) {
+      var NS = 'http://www.w3.org/2000/svg';
+      ptrOrb = document.createElement('div');
+      ptrOrb.id = 'glp-ptr-orb';
+      ptrSvg = document.createElementNS(NS, 'svg');
+      ptrSvg.setAttribute('viewBox', '0 0 24 24');
+      ptrSvg.setAttribute('width', '22');
+      ptrSvg.setAttribute('height', '22');
+      ptrArc = document.createElementNS(NS, 'circle');
+      ptrArc.setAttribute('class', 'glp-ptr-arc');
+      ptrArc.setAttribute('cx', '12');
+      ptrArc.setAttribute('cy', '12');
+      ptrArc.setAttribute('r', '9');
+      ptrArc.setAttribute('fill', 'none');
+      ptrArc.setAttribute('stroke-width', '2.5');
+      ptrArc.setAttribute('stroke-linecap', 'round');
+      ptrArrow = document.createElementNS(NS, 'path');
+      ptrArrow.setAttribute('class', 'glp-ptr-arrow');
+      ptrArrow.setAttribute('d', 'M18.2 7.2 L21.4 11.4 L16.2 11.6 Z');
+      ptrSvg.appendChild(ptrArc);
+      ptrSvg.appendChild(ptrArrow);
+      ptrOrb.appendChild(ptrSvg);
+      document.documentElement.appendChild(ptrOrb);
+    }
+    if (ptrOrb) {
+      var dark = isDarkPage();
+      ptrOrb.style.background = dark ? '#282A2C' : '#FFFFFF';
+      ptrOrb.style.boxShadow = dark
+        ? '0 4px 12px rgba(0,0,0,.48), 0 1px 3px rgba(0,0,0,.32)'
+        : '0 4px 12px rgba(15,23,42,.18), 0 1px 3px rgba(15,23,42,.10)';
+      var accent = dark ? '#A8C7FA' : '#1A73E8';
+      ptrArc.setAttribute('stroke', accent);
+      ptrArrow.setAttribute('fill', accent);
+    }
+  }
+
+  function areSidebarScrollersAtTop(startEl, sidebar) {
+    var cur = startEl;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      if (cur.scrollTop > 1) return false;
+      if (cur === sidebar) break;
+      cur = cur.parentElement;
+    }
+    // Also check primary scrollable descendant inside sidebar if user touched header/padding
+    var scrollers = sidebar.querySelectorAll('[style*="overflow"],.mat-drawer-inner-container,.conversation-list,nav');
+    for (var i = 0; i < scrollers.length; i++) {
+      if (scrollers[i].scrollTop > 1) return false;
+    }
+    return true;
+  }
+
+  function onPtrTouchStart(e) {
+    if (ptrRefreshing || !e.touches || e.touches.length !== 1) return;
+    var target = e.target;
+    if (!target || !target.closest) return;
+    if (target.closest('input,textarea,[contenteditable="true"],[role="searchbox"]')) return;
+    var sidebar = findOpenSidebar();
+    if (!sidebar || !sidebar.contains(target)) return;
+    if (!areSidebarScrollersAtTop(target, sidebar)) return;
+    var t = e.touches[0];
+    ptr = {
+      active: true,
+      pulling: false,
+      ready: false,
+      sx: t.clientX,
+      sy: t.clientY,
+      panel: sidebar
+    };
+  }
+
+  function onPtrTouchMove(e) {
+    if (!ptr || !ptr.active || ptrRefreshing) return;
+    if (!e.touches || e.touches.length !== 1) {
+      ptr.active = false;
+      return;
+    }
+    var t = e.touches[0];
+    var dx = t.clientX - ptr.sx;
+    var dy = t.clientY - ptr.sy;
+
+    if (!ptr.pulling) {
+      if (dy <= 0 || Math.abs(dx) > dy) {
+        ptr.active = false;
         return;
       }
-      if (text === lastWokenSel || !sel.rangeCount) return;
+      if (dy <= 12) return;
+      if (!areSidebarScrollersAtTop(e.target, ptr.panel)) {
+        ptr.active = false;
+        return;
+      }
+      ptr.pulling = true;
+      ensurePtrUi();
+      if (ptrOrb) {
+        ptrOrb.classList.remove('glp-ptr-anim', 'glp-ptr-spin');
+        var pr = ptr.panel.getBoundingClientRect();
+        ptrOrb.style.left = Math.round(pr.left + pr.width / 2) + 'px';
+      }
+    }
+
+    if (ptr.pulling) {
+      e.preventDefault();
+      var raw = Math.max(0, dy - 12);
+      var p = Math.min(1, raw / 90); // Reaches threshold at dy >= 102px
+      var ty = Math.min(78, Math.pow(raw, 0.86) * 1.12);
+      var scale = p >= 1 ? 1.05 : (0.85 + 0.15 * p);
+      if (ptrOrb) {
+        ptrOrb.style.opacity = String(Math.min(1, 0.25 + p * 0.75));
+        ptrOrb.style.transform = 'translate3d(-50%,' + Math.round(ty) + 'px,0) scale(' + scale.toFixed(2) + ')';
+      }
+      if (ptrArc && ptrSvg && ptrArrow) {
+        var arcLen = 8 + p * 38;
+        ptrArc.setAttribute('stroke-dasharray', arcLen.toFixed(1) + ' ' + PTR_CIRC);
+        ptrArc.setAttribute('stroke-dashoffset', '0');
+        ptrSvg.style.transform = 'rotate(' + Math.round(-45 + p * 300) + 'deg)';
+        ptrArrow.style.opacity = String(Math.min(1, 0.35 + p * 0.65));
+      }
+      if (p >= 1 && !ptr.ready) {
+        ptr.ready = true;
+        try { if (navigator.vibrate) navigator.vibrate(10); } catch (x) {}
+      } else if (p < 1) {
+        ptr.ready = false;
+      }
+    }
+  }
+
+  function finishPtr(canceled) {
+    if (!ptr) return;
+    var was = ptr;
+    ptr = null;
+    if (!was.pulling || !ptrOrb) return;
+    ptrOrb.classList.add('glp-ptr-anim');
+    if (!canceled && was.ready) {
+      ptrRefreshing = true;
+      ptrOrb.style.opacity = '1';
+      ptrOrb.style.transform = 'translate3d(-50%,28px,0) scale(1)';
+      if (ptrSvg) ptrSvg.style.transform = '';
+      ptrOrb.classList.add('glp-ptr-spin');
+      setTimeout(function () {
+        location.reload();
+      }, 240);
+    } else {
+      ptrOrb.style.opacity = '0';
+      ptrOrb.style.transform = 'translate3d(-50%,-56px,0) scale(0.85)';
+    }
+  }
+
+  // ---- Native-Like Quote Chip (strictly on /app and /gem/ model replies; zero dialog/Memory Summary interference)
+  var touchActive = false;
+  var quotePillTimer = 0;
+  var quotePill = null;
+  var pendingQuote = '';
+  var bypassSendIntercept = false;
+
+  function isChatRoute() {
+    return /^\/(?:u\/\d+\/)?(?:app|gem)(?:\/|$)/i.test(location.pathname || '');
+  }
+
+  function isValidQuoteNode(node) {
+    if (!node) return false;
+    var el = node.nodeType === 1 ? node : node.parentElement;
+    if (!el || !el.closest) return false;
+    if (isInsideDialog(el)) return false;
+    if (el.closest('rich-textarea,.ql-editor,textarea,input,bard-sidenav,mat-drawer,#glp-quote-card,#glp-quote-pill')) return false;
+    return !!el.closest('model-response,message-content,response-container,.response-content,.model-response-text');
+  }
+
+  function extractMathAwareText(range) {
+    try {
+      var frag = range.cloneContents();
+      var wrap = document.createElement('div');
+      wrap.appendChild(frag);
+
+      // 1. Replace Gemini / KaTeX math containers with clean LaTeX source
+      var mathEls = wrap.querySelectorAll('[data-math],.math-block,.math-inline,.katex,math-block,math-inline');
+      for (var i = 0; i < mathEls.length; i++) {
+        var m = mathEls[i];
+        if (!m.parentNode) continue;
+        var latex = m.getAttribute('data-math');
+        if (!latex) {
+          var ann = m.querySelector('annotation[encoding="application/x-tex"],annotation');
+          if (ann) latex = ann.textContent;
+        }
+        if (latex) {
+          latex = latex.trim();
+          var isBlock = m.matches('.math-block,math-block') || m.classList.contains('katex-display');
+          var txt = isBlock ? ('\n$$' + latex + '$$\n') : ('$' + latex + '$');
+          m.parentNode.replaceChild(document.createTextNode(txt), m);
+        }
+      }
+
+      // 2. Remove duplicate assistive MathML nodes if any remain
+      var dupes = wrap.querySelectorAll('.katex-mathml,mjx-assistive-mml,script,style');
+      for (var j = 0; j < dupes.length; j++) {
+        if (dupes[j].parentNode) dupes[j].parentNode.removeChild(dupes[j]);
+      }
+
+      // 3. Serialize preserving natural paragraph / list / line breaks
+      var BLOCK_TAGS = /^(P|DIV|LI|BR|TR|H[1-6]|PRE|BLOCKQUOTE|HR)$/i;
+      var out = '';
+      function walk(node) {
+        if (node.nodeType === 3) {
+          out += node.nodeValue;
+          return;
+        }
+        if (node.nodeType !== 1) return;
+        var tag = node.tagName;
+        if (tag === 'BR') {
+          out += '\n';
+          return;
+        }
+        var isBlock = BLOCK_TAGS.test(tag);
+        if (isBlock && out && out.charAt(out.length - 1) !== '\n') out += '\n';
+        for (var c = node.firstChild; c; c = c.nextSibling) walk(c);
+        if (isBlock && out && out.charAt(out.length - 1) !== '\n') out += '\n';
+      }
+      walk(wrap);
+      var cleaned = out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+      if (cleaned) return cleaned;
+    } catch (e) {}
+    return range ? range.toString().trim() : '';
+  }
+
+  function hideQuotePill() {
+    clearTimeout(quotePillTimer);
+    if (quotePill) quotePill.style.display = 'none';
+  }
+
+  function ensureQuotePill() {
+    if (quotePill && quotePill.isConnected) return quotePill;
+    quotePill = document.createElement('button');
+    quotePill.id = 'glp-quote-pill';
+    quotePill.type = 'button';
+    quotePill.textContent = '\u21B3 \u5F15\u7528';
+    quotePill.style.cssText = [
+      'position:fixed',
+      'left:0',
+      'top:0',
+      'display:none',
+      'align-items:center',
+      'justify-content:center',
+      'height:34px',
+      'padding:0 14px',
+      'border-radius:17px',
+      'font:500 13px/1 system-ui,-apple-system,Roboto,sans-serif',
+      'z-index:2147483642',
+      'cursor:pointer',
+      'user-select:none',
+      '-webkit-user-select:none',
+      '-webkit-tap-highlight-color:transparent'
+    ].join(';');
+    // Prevent pointerdown from clearing selection before click reads it
+    quotePill.addEventListener('pointerdown', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+    quotePill.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var sel = window.getSelection();
+      var text = '';
+      if (sel && sel.rangeCount > 0) {
+        text = extractMathAwareText(sel.getRangeAt(0));
+      }
+      hideQuotePill();
+      if (text) setQuoteCard(text);
+    });
+    if (document.documentElement) document.documentElement.appendChild(quotePill);
+    return quotePill;
+  }
+
+  function scheduleQuotePill() {
+    clearTimeout(quotePillTimer);
+    if (touchActive || !isChatRoute()) {
+      if (quotePill) quotePill.style.display = 'none';
+      return;
+    }
+    quotePillTimer = setTimeout(function () {
+      quotePillTimer = 0;
+      if (touchActive || document.hidden || !isChatRoute()) return;
+      var sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.rangeCount) {
+        hideQuotePill();
+        return;
+      }
+      var raw = sel.toString().trim();
+      if (!raw || !isValidQuoteNode(sel.anchorNode) || !isValidQuoteNode(sel.focusNode)) {
+        hideQuotePill();
+        return;
+      }
+      var range = sel.getRangeAt(0);
+      var rects = range.getClientRects();
+      var anchorRect = (rects && rects.length) ? rects[rects.length - 1] : range.getBoundingClientRect();
+      var fullRect = range.getBoundingClientRect();
+      if (!fullRect || (!fullRect.width && !fullRect.height)) {
+        hideQuotePill();
+        return;
+      }
+
+      var pill = ensureQuotePill();
+      var dark = isDarkPage();
+      pill.style.background = dark ? '#282A2C' : '#FFFFFF';
+      pill.style.color = dark ? '#E3E3E3' : '#1F1F1F';
+      pill.style.border = '1px solid ' + (dark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.12)');
+      pill.style.boxShadow = dark
+        ? '0 4px 14px rgba(0,0,0,0.48), 0 1px 3px rgba(0,0,0,0.3)'
+        : '0 4px 14px rgba(15,23,42,0.16), 0 1px 3px rgba(15,23,42,0.08)';
+      pill.style.display = 'inline-flex';
+
+      var vw = window.innerWidth || 360;
+      var vh = window.innerHeight || 640;
+      var pw = pill.offsetWidth || 72;
+      var cx = (anchorRect.left + anchorRect.right) / 2;
+      var left = Math.max(12, Math.min(cx - pw / 2, vw - pw - 12));
+      // Anchor strictly BELOW the selection to avoid Android's native Copy/Share bar above the selection
+      var top = Math.min(vh - 116, Math.max(64, fullRect.bottom + 12));
+      pill.style.left = Math.round(left) + 'px';
+      pill.style.top = Math.round(top) + 'px';
+    }, 340);
+  }
+
+  function findPromptEditor() {
+    return document.querySelector('rich-textarea .ql-editor,.ql-editor[contenteditable="true"],textarea');
+  }
+
+  function findQuoteAnchor(ed) {
+    if (!ed) return null;
+    var box = ed.closest('input-area-v2') || ed.closest('.input-area-container') || ed.closest('.text-input-field') || ed.closest('rich-textarea') || ed;
+    for (var depth = 0; depth < 6 && box && box.parentElement && box.parentElement !== document.body; depth++) {
+      var pcs = getComputedStyle(box.parentElement);
+      var disp = pcs.display || '';
+      var isGrid = disp.indexOf('grid') >= 0;
+      var isRowFlex = disp.indexOf('flex') >= 0 && (pcs.flexDirection || 'row').indexOf('column') < 0;
+      if (!isGrid && !isRowFlex) break;
+      box = box.parentElement;
+    }
+    return box && box.parentElement ? box : null;
+  }
+
+  function removeQuoteCard() {
+    pendingQuote = '';
+    var old = document.getElementById('glp-quote-card');
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+  }
+
+  function setQuoteCard(rawText) {
+    var text = (rawText || '').trim();
+    if (!text) return false;
+    var ed = findPromptEditor();
+    if (!ed) return false;
+    var anchor = findQuoteAnchor(ed);
+    if (!anchor || !anchor.parentElement) return false;
+
+    try {
+      var s = window.getSelection();
+      if (s && s.rangeCount) s.removeAllRanges();
+    } catch (e) {}
+
+    removeQuoteCard();
+    pendingQuote = text;
+
+    var dark = isDarkPage();
+    var anchorRect = anchor.getBoundingClientRect();
+    var targetWidth = anchorRect && anchorRect.width >= 200 ? Math.round(anchorRect.width) + 'px' : 'calc(100% - 24px)';
+    var card = document.createElement('div');
+    card.id = 'glp-quote-card';
+    card.style.cssText = [
+      'display:flex',
+      'align-items:flex-start',
+      'gap:8px',
+      'flex:0 0 auto',
+      'grid-column:1 / -1',
+      'width:' + targetWidth,
+      'max-width:calc(100% - 16px)',
+      'margin:0 auto 8px auto',
+      'padding:10px 14px',
+      'border-radius:16px',
+      'background:' + (dark ? '#282A2C' : '#F0F4F9'),
+      'border:1px solid ' + (dark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.07)'),
+      'box-shadow:' + (dark ? '0 1px 4px rgba(0,0,0,0.28)' : '0 1px 4px rgba(0,0,0,0.06)'),
+      'color:' + (dark ? '#C4C7C5' : '#444746'),
+      'font:400 13px/1.45 system-ui,-apple-system,Roboto,sans-serif',
+      'box-sizing:border-box',
+      'position:relative',
+      'z-index:2'
+    ].join(';');
+
+    var icon = document.createElement('span');
+    icon.textContent = '\u21B3';
+    icon.style.cssText = 'flex:0 0 auto;font-size:15px;line-height:1.3;opacity:0.78;user-select:none;';
+
+    var body = document.createElement('div');
+    body.textContent = text;
+    body.style.cssText = [
+      'flex:1 1 auto',
+      'min-width:0',
+      'display:-webkit-box',
+      '-webkit-line-clamp:2',
+      '-webkit-box-orient:vertical',
+      'overflow:hidden',
+      'text-overflow:ellipsis',
+      'word-break:break-word'
+    ].join(';');
+
+    var close = document.createElement('button');
+    close.type = 'button';
+    close.setAttribute('aria-label', 'Dismiss quote');
+    close.textContent = '\u00D7';
+    close.style.cssText = [
+      'flex:0 0 auto',
+      'border:none',
+      'background:transparent',
+      'color:' + (dark ? '#9AA0A6' : '#5F6368'),
+      'font:400 18px/1 system-ui,sans-serif',
+      'padding:0 4px',
+      'margin:-2px -4px 0 0',
+      'cursor:pointer'
+    ].join(';');
+    close.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      removeQuoteCard();
+    });
+
+    card.appendChild(icon);
+    card.appendChild(body);
+    card.appendChild(close);
+    card.addEventListener('click', function () {
+      var curEd = findPromptEditor();
+      if (curEd) curEd.focus();
+    });
+
+    anchor.parentElement.insertBefore(card, anchor);
+    try { ed.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+    ed.click();
+    ed.focus();
+    return true;
+  }
+
+  function prependQuoteToEditor(ed, rawText) {
+    if (!ed || !rawText) return false;
+    var lines = rawText.trim().split(/\r?\n/);
+    var quoteBlock = lines.map(function (l) { return '> ' + l; }).join('\n') + '\n\n';
+    if (ed.tagName === 'TEXTAREA') {
+      ed.value = quoteBlock + (ed.value || '');
+      ed.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    }
+    ed.focus();
+    try {
+      var r = document.createRange();
+      r.selectNodeContents(ed);
+      r.collapse(true);
+      var s = window.getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+      if (document.execCommand('insertText', false, quoteBlock)) return true;
+    } catch (e) {}
+    var frag = document.createDocumentFragment();
+    quoteBlock.split('\n').forEach(function (l) {
+      var p = document.createElement('p');
+      if (l) p.textContent = l;
+      else p.appendChild(document.createElement('br'));
+      frag.appendChild(p);
+    });
+    ed.insertBefore(frag, ed.firstChild);
+    ed.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: quoteBlock }));
+    return true;
+  }
+
+  function findSendButton() {
+    var btns = document.querySelectorAll(
+      'button.send-button,[data-test-id="send-button"],button[aria-label*="Send" i],button[aria-label*="发送"],button[aria-label*="傳送"],button[aria-label*="Submit" i],button[aria-label*="提交"]'
+    );
+    for (var i = 0; i < btns.length; i++) {
+      if (isVisible(btns[i]) && !btns[i].disabled) return btns[i];
+    }
+    return null;
+  }
+
+  function flushQuoteAndSend(sendBtn) {
+    if (!pendingQuote) return;
+    var ed = findPromptEditor();
+    if (!ed) return;
+    var q = pendingQuote;
+    removeQuoteCard();
+    prependQuoteToEditor(ed, q);
+    bypassSendIntercept = true;
+    setTimeout(function () {
       try {
-        var range = sel.getRangeAt(0).cloneRange();
-        var anchor = sel.anchorNode;
-        var el = anchor && (anchor.nodeType === 1 ? anchor : anchor.parentElement);
-        if (!el || !el.closest) return;
-        if (el.closest('rich-textarea,.ql-editor,textarea,input,bard-sidenav,mat-drawer')) return;
-        if (!el.closest('model-response,message-content,response-container,.response-content,.model-response-text')) return;
-        var rect = range.getBoundingClientRect();
-        if (!rect || (!rect.width && !rect.height)) return;
-        var endEl = range.endContainer;
-        if (endEl && endEl.nodeType !== 1) endEl = endEl.parentElement;
-        if (!endEl) return;
-        lastWokenSel = text;
-        var ex = Math.round(rect.right - 2);
-        var ey = Math.round(rect.bottom - 2);
-        endEl.dispatchEvent(new PointerEvent('pointerup', {
-          bubbles: true, cancelable: true, view: window,
-          clientX: ex, clientY: ey, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 0
-        }));
-        endEl.dispatchEvent(new MouseEvent('mouseup', {
-          bubbles: true, cancelable: true, view: window,
-          clientX: ex, clientY: ey, button: 0, buttons: 0
-        }));
-        if (sel.rangeCount === 0) sel.addRange(range);
-      } catch (e) {}
-    }, 220);
+        var btn = (sendBtn && sendBtn.isConnected && !sendBtn.disabled) ? sendBtn : findSendButton();
+        if (btn) btn.click();
+      } finally {
+        setTimeout(function () { bypassSendIntercept = false; }, 120);
+      }
+    }, 35);
+  }
+
+  function onSendClickCapture(e) {
+    if (!pendingQuote || bypassSendIntercept) return;
+    var target = e.target;
+    if (!target || !target.closest) return;
+    var btn = target.closest(
+      'button.send-button,[data-test-id="send-button"],button[aria-label*="Send" i],button[aria-label*="发送"],button[aria-label*="傳送"],button[aria-label*="Submit" i],button[aria-label*="提交"]'
+    );
+    if (!btn || btn.disabled) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    flushQuoteAndSend(btn);
+  }
+
+  function onEditorKeydownCapture(e) {
+    if (!pendingQuote || bypassSendIntercept) return;
+    if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+    var target = e.target;
+    if (!target || !target.closest || !target.closest('rich-textarea,.ql-editor,textarea')) return;
+    var btn = findSendButton();
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    flushQuoteAndSend(btn);
   }
 
   function start() {
@@ -593,8 +1116,32 @@
     setTimeout(scan, 2200);
     // Capture phase guarantees sidebar clicks are seen before Angular stopPropagation() or DOM remount
     document.addEventListener('click', onDocumentClick, true);
-    document.addEventListener('selectionchange', onSelectionChange, { passive: true });
-    window.addEventListener('scroll', onScrollActivity, { capture: true, passive: true });
+    document.addEventListener('click', onSendClickCapture, true);
+    document.addEventListener('keydown', onEditorKeydownCapture, true);
+    document.addEventListener('selectionchange', scheduleQuotePill, { passive: true });
+
+    // Track finger state cleanly (both touchend & touchcancel reset touchActive) + Sidebar Pull-to-Refresh
+    document.addEventListener('touchstart', function (e) {
+      touchActive = true;
+      if (quotePill && (!e.target || !quotePill.contains(e.target))) hideQuotePill();
+      onPtrTouchStart(e);
+    }, { capture: true, passive: true });
+    document.addEventListener('touchmove', onPtrTouchMove, { capture: true, passive: false });
+    document.addEventListener('touchend', function () {
+      touchActive = false;
+      finishPtr(false);
+      scheduleQuotePill();
+    }, { capture: true, passive: true });
+    document.addEventListener('touchcancel', function () {
+      touchActive = false;
+      finishPtr(true);
+      scheduleQuotePill();
+    }, { capture: true, passive: true });
+
+    window.addEventListener('scroll', function () {
+      onScrollActivity();
+      hideQuotePill();
+    }, { capture: true, passive: true });
     window.addEventListener('touchmove', onScrollActivity, { capture: true, passive: true });
     if (document.documentElement) {
       new MutationObserver(scheduleScan).observe(document.documentElement, {

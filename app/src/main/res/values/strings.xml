@@ -19,11 +19,6 @@
     <string name="reset_chat_done">Chat reset</string>
     <string name="mic_permission_denied">Microphone permission denied</string>
     <string name="loading_connecting">Connecting to Gemini…</string>
-    <string name="vpn_title">VPN not connected</string>
-    <string name="vpn_message">Please turn on your VPN (e.g. FlClash) first. Loading will start automatically when you return.</string>
-    <string name="vpn_retry">Check &amp; Load</string>
-    <string name="vpn_continue_anyway">Load anyway</string>
-    <string name="vpn_still_off">VPN is still off</string>
     <string name="net_error_title">Failed to load page</string>
     <string name="net_error_message">Check your network or proxy connection and try again.</string>
     <string name="net_error_retry">Retry</string>

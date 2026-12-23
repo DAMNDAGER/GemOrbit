@@ -2,8 +2,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Normal status permission used strictly to detect whether a VPN transport (e.g. FlClash) is active -->
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Only needed to save blob downloads before scoped storage (Android 10) -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
