@@ -14,6 +14,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.util.Log;
 
 import java.lang.ref.WeakReference;
@@ -45,9 +46,11 @@ public class TaskMonitorService extends Service {
     private static WeakReference<Callback> callbackRef = new WeakReference<>(null);
     private static WeakReference<TaskMonitorService> instanceRef = new WeakReference<>(null);
 
+    private static final long WAKE_LOCK_TIMEOUT_MS = 15L * 60L * 1000L;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback vpnCallback;
+    private PowerManager.WakeLock wakeLock;
     private int instanceEpoch = 0;
     private boolean foregroundAttached = false;
 
@@ -207,6 +210,7 @@ public class TaskMonitorService extends Service {
             instanceRef.clear();
         }
         if (svc != null) {
+            svc.releaseWakeLock();
             svc.unregisterVpnMonitor();
             svc.detachForegroundIfAttached();
             try {
@@ -327,6 +331,7 @@ public class TaskMonitorService extends Service {
             instanceRef = new WeakReference<>(this);
             running = true;
         }
+        acquireWakeLock();
         registerVpnMonitor();
         return START_NOT_STICKY;
     }
@@ -355,6 +360,32 @@ public class TaskMonitorService extends Service {
             connectivityManager.registerNetworkCallback(req, vpnCallback);
         } catch (Exception e) {
             Log.w(TAG, "[registerVpnMonitor]", e);
+        }
+    }
+
+    private void acquireWakeLock() {
+        try {
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GemOrbit:TaskMonitor");
+                    wakeLock.setReferenceCounted(false);
+                }
+            }
+            if (wakeLock != null && !wakeLock.isHeld()) {
+                wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "[acquireWakeLock]", e);
+        }
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -389,6 +420,7 @@ public class TaskMonitorService extends Service {
                 instanceRef.clear();
             }
         }
+        releaseWakeLock();
         unregisterVpnMonitor();
         notifyStopped(taskRemoved);
         detachForegroundIfAttached();
@@ -412,6 +444,7 @@ public class TaskMonitorService extends Service {
                 }
             }
         }
+        releaseWakeLock();
         unregisterVpnMonitor();
         detachForegroundIfAttached();
         super.onDestroy();

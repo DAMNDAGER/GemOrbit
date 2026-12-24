@@ -60,8 +60,8 @@ def main():
     # 1. Gradle identity & version
     gradle = read_text("app/build.gradle")
     check('applicationId "com.blaze.geminiftl.pro"' in gradle, "applicationId preserved as com.blaze.geminiftl.pro")
-    check("versionCode 20005" in gradle, "versionCode bumped to 20005")
-    check('versionName "2.0.5"' in gradle, 'versionName bumped to "2.0.5"')
+    check("versionCode 20007" in gradle, "versionCode bumped to 20007")
+    check('versionName "2.0.7"' in gradle, 'versionName bumped to "2.0.7"')
     check("signingConfigs.ci" in gradle, "fixed CI signingConfig preserved")
 
     # 2. Rebranding check
@@ -121,8 +121,10 @@ def main():
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
         "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.WAKE_LOCK",
     }
-    check(perms == expected_perms, f"Manifest permissions match exact 8-item allowlist ({len(perms)} found)")
+    check(perms == expected_perms, f"Manifest permissions match exact 9-item allowlist ({len(perms)} found)")
+    check('android:windowSoftInputMode="adjustResize"' in manifest_text, "MainActivity declares windowSoftInputMode=adjustResize")
     check("RECEIVE_BOOT_COMPLETED" not in manifest_text, "No boot auto-start permission")
 
     services = root.findall("application/service")
@@ -220,8 +222,8 @@ def main():
     notif_java = strip_comments(read_text("app/src/main/java/com/blaze/geminiftl/NotificationHelper.java"))
     check("FOREGROUND_SERVICE_IMMEDIATE" in notif_java and "ALERT_NOTIFICATION_ID_B" in notif_java
           and "stopImmediately(" in notif_java and "resetAllAlerts(" in notif_java
-          and "gemorbit_alerts_v2" in notif_java and "POST_DETACH_DELAY_MS" in notif_java,
-          "NotificationHelper enforces single-slot replacement, alerts_v2 channel migration & post-detach settle delay")
+          and "gemorbit_alerts_v2" in notif_java and "promoteOrQueueAlertNotification(" in notif_java,
+          "NotificationHelper enforces single-slot replacement, alerts_v2 channel migration & sync pre-detach alert post")
     check("ACTION_APPROVAL_QUICK_CLICK" not in notif_java and "ACTION_APPROVAL_QUICK_CLICK" not in svc_code,
           "Quick-action notification buttons cleanly removed from NotificationHelper & TaskMonitorService")
 

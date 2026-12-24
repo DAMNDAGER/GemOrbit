@@ -9,8 +9,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.SystemClock;
 
 import androidx.core.app.NotificationCompat;
@@ -37,15 +35,10 @@ final class NotificationHelper {
 
     private static final long DEDUP_WINDOW_MS = 30_000L;
     private static final long TAB_COOLDOWN_MS = 8_000L;
-    // Brief settle delay after stopForeground(REMOVE) so Android 15 / HyperOS NMS never coalesces
-    // or suppresses the replacement high-priority alert notification.
-    private static final long POST_DETACH_DELAY_MS = 120L;
 
-    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static final Map<String, Long> recentFingerprints = new HashMap<>();
     private static final Map<String, Long> lastTabAlertAt = new HashMap<>();
     private static int activeAlertId = ALERT_NOTIFICATION_ID_A;
-    private static Runnable pendingAlertPostRunnable = null;
 
     private NotificationHelper() {}
 
@@ -131,10 +124,6 @@ final class NotificationHelper {
     }
 
     static synchronized void cancelAllAlerts(Context context) {
-        if (pendingAlertPostRunnable != null) {
-            MAIN_HANDLER.removeCallbacks(pendingAlertPostRunnable);
-            pendingAlertPostRunnable = null;
-        }
         if (context == null) return;
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) {
@@ -202,11 +191,6 @@ final class NotificationHelper {
         int newAlertId = (activeAlertId == ALERT_NOTIFICATION_ID_A) ? ALERT_NOTIFICATION_ID_B : ALERT_NOTIFICATION_ID_A;
         activeAlertId = newAlertId;
 
-        if (pendingAlertPostRunnable != null) {
-            MAIN_HANDLER.removeCallbacks(pendingAlertPostRunnable);
-            pendingAlertPostRunnable = null;
-        }
-
         Notification notif = buildAlertNotification(
                 context, normTab, displayTitle, displayBody, keepServiceAlive);
 
@@ -221,30 +205,16 @@ final class NotificationHelper {
                 nm.notify(newAlertId, notif);
             }
         } else {
-            // No other background task needs FGS: detach FGS first, then post a pure high-priority alert
-            boolean wasFgsRunning = TaskMonitorService.isRunning();
+            // Post the high-priority alert SYNCHRONOUSLY while FGS is still alive so Android 15 / HyperOS
+            // cannot freeze the process between stopImmediately() and nm.notify().
+            // Because newAlertId != MONITOR_NOTIFICATION_ID, stopForeground(REMOVE) only removes the slim bar.
+            if (nm != null) {
+                nm.cancel(oldAlertId);
+                nm.notify(newAlertId, notif);
+            }
             TaskMonitorService.stopImmediately(context);
             if (nm != null) {
                 nm.cancel(MONITOR_NOTIFICATION_ID);
-                nm.cancel(oldAlertId);
-                if (wasFgsRunning) {
-                    final Context appCtx = context.getApplicationContext();
-                    final Runnable postTask = () -> {
-                        synchronized (NotificationHelper.class) {
-                            pendingAlertPostRunnable = null;
-                        }
-                        if (!hasNotificationPermission(appCtx)) return;
-                        NotificationManager delayedNm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
-                        if (delayedNm != null) {
-                            delayedNm.cancel(MONITOR_NOTIFICATION_ID);
-                            delayedNm.notify(newAlertId, notif);
-                        }
-                    };
-                    pendingAlertPostRunnable = postTask;
-                    MAIN_HANDLER.postDelayed(postTask, POST_DETACH_DELAY_MS);
-                } else {
-                    nm.notify(newAlertId, notif);
-                }
             }
         }
     }

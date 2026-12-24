@@ -221,6 +221,8 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private boolean splashReadyProbeActive = false;
     private ValueAnimator splashMorphAnimator = null;
     private int tabTransitionEpoch = 0;
+    private boolean imeVisible = false;
+    private int systemBarBottomInset = 0;
     private String lastGeminiUrl = null;
     private String failedUrl = null;
     private String pendingRecoveryUrl = null;
@@ -387,14 +389,47 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             });
         }
 
-        // Hide magnetic switcher pill while soft keyboard is open
+        // Explicit Android 15 edge-to-edge systemBars + IME inset handling (zero fitsSystemWindows lag)
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer, (v, insets) -> {
-            if (orbitSwitcher != null) {
-                boolean imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime());
-                orbitSwitcher.setTemporarilyHidden(imeVisible);
+            androidx.core.graphics.Insets sys = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+            androidx.core.graphics.Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+            systemBarBottomInset = sys.bottom;
+            boolean nowImeVisible = insets.isVisible(WindowInsetsCompat.Type.ime()) || ime.bottom > 0;
+            if (imeVisible != nowImeVisible) {
+                imeVisible = nowImeVisible;
+                if (imeVisible) {
+                    // Immediately pause GPU PixelCopy sampling while IME is animating or visible
+                    barHandler.removeCallbacks(barStartDebounce);
+                    barHandler.removeCallbacks(barSampler);
+                    barLoop = false;
+                    barSampling = false;
+                }
+                if (orbitSwitcher != null) {
+                    orbitSwitcher.setTemporarilyHidden(imeVisible);
+                }
             }
-            return ViewCompat.onApplyWindowInsets(v, insets);
+            int bottomInset = Math.max(sys.bottom, ime.bottom);
+            if (v.getPaddingLeft() != sys.left || v.getPaddingTop() != sys.top
+                    || v.getPaddingRight() != sys.right || v.getPaddingBottom() != bottomInset) {
+                v.setPadding(sys.left, sys.top, sys.right, bottomInset);
+            }
+            return WindowInsetsCompat.CONSUMED;
         });
+        ViewCompat.setWindowInsetsAnimationCallback(rootContainer,
+                new androidx.core.view.WindowInsetsAnimationCompat.Callback(
+                        androidx.core.view.WindowInsetsAnimationCompat.Callback.DISPATCH_MODE_STOP) {
+                    @Override
+                    public WindowInsetsCompat onProgress(WindowInsetsCompat insets,
+                            java.util.List<androidx.core.view.WindowInsetsAnimationCompat> runningAnimations) {
+                        androidx.core.graphics.Insets sys = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+                        androidx.core.graphics.Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+                        int bottomInset = Math.max(sys.bottom, ime.bottom);
+                        if (rootContainer != null && rootContainer.getPaddingBottom() != bottomInset) {
+                            rootContainer.setPadding(sys.left, sys.top, sys.right, bottomInset);
+                        }
+                        return insets;
+                    }
+                });
 
         // Android 13+ / 15 predictive back gesture support (HyperOS 2 edge-swipe back)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1080,7 +1115,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             bgAlertsEnabled = true;
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_BG_ALERTS, true).apply();
             NotificationHelper.ensureChannels(this);
-            Toast.makeText(context, R.string.toast_bg_alerts_enabled, Toast.LENGTH_SHORT).show();
+            Toast.makeText(context, R.string.toast_bg_alerts_enabled, Toast.LENGTH_LONG).show();
         } else {
             bgAlertsEnabled = false;
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_BG_ALERTS, false).apply();
@@ -1280,7 +1315,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             }
         } else if ((prevRunning || prevNeedsYou) && !geminiRunning && !geminiNeedsYou && effectivelyBg) {
             barHandler.removeCallbacks(geminiDoneDebounceRunnable);
-            barHandler.postDelayed(geminiDoneDebounceRunnable, 2500L);
+            barHandler.postDelayed(geminiDoneDebounceRunnable, 1200L);
         }
     }
 
@@ -1322,7 +1357,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             }
         } else if ((prevRunning || prevWaiting || prevNeedsYou) && !agRunning && !agWaiting && !agNeedsYou && effectivelyBg) {
             barHandler.removeCallbacks(agDoneDebounceRunnable);
-            barHandler.postDelayed(agDoneDebounceRunnable, 3500L);
+            barHandler.postDelayed(agDoneDebounceRunnable, 2000L);
         }
     }
 
@@ -2074,7 +2109,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     }
 
     private void scheduleBarSample() {
-        if (!isForeground) return;
+        if (!isForeground || imeVisible) return;
         barDeadline = android.os.SystemClock.uptimeMillis() + 900;
         barStableTicks = 0;
         if (barLoop) return;
@@ -2147,7 +2182,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
 
     private void sampleBars() {
         WebView active = activeWebView();
-        if (!isForeground || Build.VERSION.SDK_INT < Build.VERSION_CODES.O || active == null
+        if (!isForeground || imeVisible || Build.VERSION.SDK_INT < Build.VERSION_CODES.O || active == null
                 || !active.isShown() || active.getWidth() < 16 || active.getHeight() < 16
                 || splashVisible || splashDismissing
                 || (statusOverlay != null && statusOverlay.getVisibility() == View.VISIBLE)) {
@@ -2182,14 +2217,12 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         });
     }
 
-    private static final class BarsBackground extends android.graphics.drawable.Drawable {
-        private final View root;
+    private final class BarsBackground extends android.graphics.drawable.Drawable {
         private final int top;
         private final int bottom;
         private final android.graphics.Paint paint = new android.graphics.Paint();
 
-        BarsBackground(View root, int top, int bottom) {
-            this.root = root;
+        BarsBackground(int top, int bottom) {
             this.top = top;
             this.bottom = bottom;
         }
@@ -2197,7 +2230,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         @Override
         public void draw(android.graphics.Canvas canvas) {
             Rect b = getBounds();
-            int inset = root == null ? 0 : root.getPaddingBottom();
+            int inset = Math.max(0, systemBarBottomInset);
             paint.setColor(top);
             canvas.drawRect(b.left, b.top, b.right, b.bottom - inset, paint);
             paint.setColor(bottom);
@@ -2229,7 +2262,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         lastLight = light;
         Window window = getWindow();
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        window.setBackgroundDrawable(new BarsBackground(rootContainer, status, nav));
+        window.setBackgroundDrawable(new BarsBackground(status, nav));
         window.setStatusBarColor(status);
         window.setNavigationBarColor(nav);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.setNavigationBarContrastEnforced(false);
@@ -2259,18 +2292,13 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     @Override
     public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
         int action = ev.getActionMasked();
-        if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) {
+        if (!imeVisible && (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL)) {
             barHandler.removeCallbacks(barStartDebounce);
             barHandler.postDelayed(barStartDebounce, 280);
         }
         return super.dispatchTouchEvent(ev);
     }
 
-    @Override
-    public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event.getAction() == KeyEvent.ACTION_UP) scheduleBarSample();
-        return super.dispatchKeyEvent(event);
-    }
 
     // Back routes strictly to active WebView; on Antigravity root, returns to Gemini instead of exiting.
     private void handleBack() {
@@ -2690,7 +2718,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                 bgAlertsEnabled = true;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_BG_ALERTS, true).apply();
                 NotificationHelper.ensureChannels(this);
-                Toast.makeText(context, R.string.toast_bg_alerts_enabled, Toast.LENGTH_SHORT).show();
+                Toast.makeText(context, R.string.toast_bg_alerts_enabled, Toast.LENGTH_LONG).show();
             } else {
                 bgAlertsEnabled = false;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_BG_ALERTS, false).apply();

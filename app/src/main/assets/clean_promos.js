@@ -24,8 +24,23 @@
     '[data-test-id="app-download-banner"],',
     '[data-test-id="mobile-app-download-banner"],',
     '[data-test-id="open-in-app-banner"],',
-    '[data-test-id="mobile-app-upsell-banner"]{display:none!important}'
+    '[data-test-id="mobile-app-upsell-banner"]{display:none!important}',
+    'html[data-glp-selectable-page="1"] main,html[data-glp-selectable-page="1"] main p,html[data-glp-selectable-page="1"] main li,html[data-glp-selectable-page="1"] main span,html[data-glp-selectable-page="1"] main div,',
+    '[role="dialog"] p,[role="dialog"] li,[role="dialog"] span,[role="dialog"] div,[aria-modal="true"] p,[aria-modal="true"] li,[aria-modal="true"] span,[aria-modal="true"] div{user-select:text!important;-webkit-user-select:text!important;-webkit-touch-callout:default!important}',
+    'html[data-glp-selectable-page="1"] button,html[data-glp-selectable-page="1"] [role="button"],html[data-glp-selectable-page="1"] mat-icon,html[data-glp-selectable-page="1"] svg,html[data-glp-selectable-page="1"] [role="switch"],html[data-glp-selectable-page="1"] [role="checkbox"],',
+    '[role="dialog"] button,[role="dialog"] [role="button"],[role="dialog"] mat-icon,[role="dialog"] svg,[aria-modal="true"] button,[aria-modal="true"] [role="button"],[aria-modal="true"] mat-icon,[aria-modal="true"] svg{user-select:none!important;-webkit-user-select:none!important}'
   ].join('\n');
+
+  function syncSelectablePageAttr() {
+    try {
+      var root = document.documentElement;
+      if (!root) return;
+      var p = location.pathname || '';
+      var isMemPage = /(?:saved-info|personalization|memor|mystuff|settings)/i.test(p);
+      if (isMemPage) root.setAttribute('data-glp-selectable-page', '1');
+      else root.removeAttribute('data-glp-selectable-page');
+    } catch (e) {}
+  }
 
   function injectCss() {
     try {
@@ -44,6 +59,7 @@
   }
 
   injectCss();
+  syncSelectablePageAttr();
 
   // ---- Lightweight promo cleaner (WeakSet-cached: each element checked once, zero scroll reflow jank)
   var RE_APP_BTN = /^(?:(?:download|get|install|try)\s+(?:the\s+)?(?:gemini\s+)?app|open\s+in\s+(?:the\s+)?(?:gemini\s+)?app|(?:下载|获取|安装|试用)\s*(?:gemini\s*)?(?:应用|app|客户端)|在\s*(?:gemini\s*)?(?:应用|app)中打开|(?:下載|取得|安裝|試用)\s*(?:gemini\s*)?(?:應用程式|app)|在\s*(?:gemini\s*)?(?:應用程式|app)中開啟)$/i;
@@ -159,6 +175,7 @@
   }
 
   function scan() {
+    syncSelectablePageAttr();
     if (!document.body || document.hidden || scrolling) return;
     var nodes = document.querySelectorAll('a,button,[role="button"]');
     var vh = window.innerHeight || 640;
@@ -1117,9 +1134,12 @@
   }
 
   function start() {
+    syncSelectablePageAttr();
     scan();
-    setTimeout(scan, 800);
-    setTimeout(scan, 2200);
+    setTimeout(function () { syncSelectablePageAttr(); scan(); }, 800);
+    setTimeout(function () { syncSelectablePageAttr(); scan(); }, 2200);
+    window.addEventListener('popstate', syncSelectablePageAttr, { passive: true });
+    window.addEventListener('hashchange', syncSelectablePageAttr, { passive: true });
     // Capture phase guarantees sidebar clicks are seen before Angular stopPropagation() or DOM remount
     document.addEventListener('click', onDocumentClick, true);
     document.addEventListener('click', onSendClickCapture, true);

@@ -132,13 +132,10 @@ public class OrbitSwitcherView extends View {
         }
         int[] parentLoc = new int[2];
         parent.getLocationInWindow(parentLoc);
-        float pw = parent.getWidth();
-        float ph = parent.getHeight();
-        float margin = dp(6);
-        float left = dockRight ? (pw - pillSizePx - margin) : margin;
-        float top = clampedY(ph * yFraction);
-        outWindowXY[0] = parentLoc[0] + left + pillSizePx * 0.5f;
-        outWindowXY[1] = parentLoc[1] + top + pillSizePx * 0.5f;
+        float targetTransX = dockedTranslationX(false);
+        float targetTransY = clampedY(parentContentHeight(parent) * yFraction);
+        outWindowXY[0] = parentLoc[0] + getLeft() + targetTransX + pillSizePx * 0.5f;
+        outWindowXY[1] = parentLoc[1] + getTop() + targetTransY + pillSizePx * 0.5f;
         return true;
     }
 
@@ -172,11 +169,11 @@ public class OrbitSwitcherView extends View {
         animate().cancel();
         View parent = getParentView();
         if (parent != null && parent.getHeight() > 0) {
-            setTranslationY(clampedY(parent.getHeight() * yFraction));
+            setTranslationY(clampedY(parentContentHeight(parent) * yFraction));
             setTranslationX(dockedTranslationX(false));
         }
         if (tempHidden) {
-            setVisibility(GONE);
+            setVisibility(INVISIBLE);
             setAlpha(0f);
             return;
         }
@@ -235,10 +232,12 @@ public class OrbitSwitcherView extends View {
         if (splashControlled) return;
         animate().cancel();
         if (hidden) {
-            animate().alpha(0f).setDuration(140).withEndAction(() -> setVisibility(GONE)).start();
+            // Use INVISIBLE instead of GONE so keyboard show/hide never triggers a parent layout pass
+            setAlpha(0f);
+            setVisibility(INVISIBLE);
         } else {
             setVisibility(VISIBLE);
-            animate().alpha(tucked ? 0.42f : 0.96f).setDuration(160).start();
+            animate().alpha(tucked ? 0.42f : 0.96f).setDuration(140).start();
         }
     }
 
@@ -275,26 +274,34 @@ public class OrbitSwitcherView extends View {
         }
     }
 
+    private float parentContentWidth(View parent) {
+        return Math.max(pillSizePx, parent.getWidth() - parent.getPaddingLeft() - parent.getPaddingRight());
+    }
+
+    private float parentContentHeight(View parent) {
+        return Math.max(pillSizePx, parent.getHeight() - parent.getPaddingTop() - parent.getPaddingBottom());
+    }
+
     private float dockedTranslationX(boolean isTucked) {
         View parent = getParentView();
         if (parent == null || parent.getWidth() == 0) return 0f;
-        float pw = parent.getWidth();
+        float cw = parentContentWidth(parent);
         float margin = dp(6);
         float tuckOffset = isTucked ? dp(14) : 0f;
-        // Layout gravity is top|end, so translationX=0 puts the view flush against right edge.
+        // Layout gravity is top|end, so translationX=0 puts the view flush against right content edge.
         if (dockRight) {
             return -margin + tuckOffset;
         } else {
-            return -(pw - pillSizePx - margin) - tuckOffset;
+            return -(cw - pillSizePx - margin) - tuckOffset;
         }
     }
 
     private float clampedY(float desiredY) {
         View parent = getParentView();
         if (parent == null || parent.getHeight() == 0) return dp(120);
-        float ph = parent.getHeight();
-        float minY = Math.max(dp(64), ph * 0.10f);
-        float maxY = Math.max(minY, ph * 0.80f - pillSizePx);
+        float ch = parentContentHeight(parent);
+        float minY = Math.max(dp(64), ch * 0.10f);
+        float maxY = Math.max(minY, ch * 0.80f - pillSizePx);
         return Math.max(minY, Math.min(desiredY, maxY));
     }
 
@@ -314,7 +321,7 @@ public class OrbitSwitcherView extends View {
         View parent = getParentView();
         if (parent != null && parent.getHeight() > 0 && (!positionedOnce || changed)) {
             positionedOnce = true;
-            setTranslationY(clampedY(parent.getHeight() * yFraction));
+            setTranslationY(clampedY(parentContentHeight(parent) * yFraction));
             if (splashControlled) {
                 setTranslationX(dockedTranslationX(false));
             } else {
@@ -392,8 +399,9 @@ public class OrbitSwitcherView extends View {
         View parent = getParentView();
         if (parent != null && parent.getWidth() > 0 && parent.getHeight() > 0) {
             float centerX = getX() + pillSizePx * 0.5f;
-            dockRight = centerX >= parent.getWidth() * 0.5f;
-            yFraction = Math.max(0.10f, Math.min(0.80f, getTranslationY() / parent.getHeight()));
+            float contentMidX = parent.getPaddingLeft() + parentContentWidth(parent) * 0.5f;
+            dockRight = centerX >= contentMidX;
+            yFraction = Math.max(0.10f, Math.min(0.80f, getTranslationY() / parentContentHeight(parent)));
             getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                     .putBoolean(KEY_DOCK_RIGHT, dockRight)
                     .putFloat(KEY_Y_FRAC, yFraction)
