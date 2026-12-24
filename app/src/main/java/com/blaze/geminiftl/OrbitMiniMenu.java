@@ -28,7 +28,7 @@ final class OrbitMiniMenu {
         void onOpenSystemNotificationSettings();
         void onOpenBatterySettings();
         void onSetDefaultStartTab(boolean startAntigravity);
-        void onToggleSwitcherEnabled(boolean enabled);
+        void onSelectAppMode(int appMode);
         void onReloadCurrent();
         void onReclaimAntigravity();
     }
@@ -43,7 +43,7 @@ final class OrbitMiniMenu {
             boolean bgAlertsEnabled,
             boolean batteryUnrestricted,
             boolean defaultStartAntigravity,
-            boolean switcherEnabled,
+            int appMode,
             boolean antigravityLoaded,
             Callbacks cb
     ) {
@@ -64,6 +64,7 @@ final class OrbitMiniMenu {
         int segBg = dark ? 0xFF2B2D31 : 0xFFF1F3F6;
         int segActiveBg = dark ? 0xFF3C4047 : 0xFFFFFFFF;
 
+        int cardWidthPx = dp(density, 284);
         LinearLayout card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
         int padH = dp(density, 14);
@@ -76,7 +77,7 @@ final class OrbitMiniMenu {
 
         final PopupWindow popup = new PopupWindow(
                 card,
-                dp(density, 268),
+                cardWidthPx,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 true
         );
@@ -149,49 +150,80 @@ final class OrbitMiniMenu {
 
         card.addView(makeDivider(context, density, dividerColor));
 
-        // 3. Default startup tab segmented pill (Gemini | AGY)
-        LinearLayout startRow = makeRow(context, density);
-        TextView startLabel = makePrimaryLabel(context, context.getString(R.string.mini_menu_default_tab), primaryText);
-        startLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        // 3. Default startup tab segmented pill (only shown in Dual mode)
+        if (appMode == MainActivity.MODE_DUAL) {
+            LinearLayout startRow = makeRow(context, density);
+            TextView startLabel = makePrimaryLabel(context, context.getString(R.string.mini_menu_default_tab), primaryText);
+            startLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        LinearLayout segWrap = new LinearLayout(context);
-        segWrap.setOrientation(LinearLayout.HORIZONTAL);
-        segWrap.setPadding(dp(density, 2), dp(density, 2), dp(density, 2), dp(density, 2));
-        segWrap.setBackground(roundedRect(segBg, dp(density, 10), 0, 0));
+            LinearLayout segWrap = new LinearLayout(context);
+            segWrap.setOrientation(LinearLayout.HORIZONTAL);
+            segWrap.setPadding(dp(density, 2), dp(density, 2), dp(density, 2), dp(density, 2));
+            segWrap.setBackground(roundedRect(segBg, dp(density, 10), 0, 0));
 
-        TextView gemSeg = makeSegmentButton(context, density, "Gemini", !defaultStartAntigravity, segActiveBg, accentBlue, secondaryText);
-        TextView agySeg = makeSegmentButton(context, density, "AGY", defaultStartAntigravity, segActiveBg, accentBlue, secondaryText);
-        gemSeg.setOnClickListener(v -> {
-            cb.onSetDefaultStartTab(false);
-            updateSegmentStyle(gemSeg, true, density, segActiveBg, accentBlue, secondaryText);
-            updateSegmentStyle(agySeg, false, density, segActiveBg, accentBlue, secondaryText);
-        });
-        agySeg.setOnClickListener(v -> {
-            cb.onSetDefaultStartTab(true);
-            updateSegmentStyle(gemSeg, false, density, segActiveBg, accentBlue, secondaryText);
-            updateSegmentStyle(agySeg, true, density, segActiveBg, accentBlue, secondaryText);
-        });
-        segWrap.addView(gemSeg);
-        segWrap.addView(agySeg);
-        startRow.addView(startLabel);
-        startRow.addView(segWrap);
-        card.addView(startRow);
+            TextView gemSeg = makeSegmentButton(context, density, "Gemini", !defaultStartAntigravity, segActiveBg, accentBlue, secondaryText);
+            TextView agySeg = makeSegmentButton(context, density, "AGY", defaultStartAntigravity, segActiveBg, accentBlue, secondaryText);
+            gemSeg.setOnClickListener(v -> {
+                cb.onSetDefaultStartTab(false);
+                updateSegmentStyle(gemSeg, true, density, segActiveBg, accentBlue, secondaryText);
+                updateSegmentStyle(agySeg, false, density, segActiveBg, accentBlue, secondaryText);
+            });
+            agySeg.setOnClickListener(v -> {
+                cb.onSetDefaultStartTab(true);
+                updateSegmentStyle(gemSeg, false, density, segActiveBg, accentBlue, secondaryText);
+                updateSegmentStyle(agySeg, true, density, segActiveBg, accentBlue, secondaryText);
+            });
+            segWrap.addView(gemSeg);
+            segWrap.addView(agySeg);
+            startRow.addView(startLabel);
+            startRow.addView(segWrap);
+            card.addView(startRow);
 
-        card.addView(makeDivider(context, density, dividerColor));
+            card.addView(makeDivider(context, density, dividerColor));
+        }
 
-        // 4. Floating switcher toggle (can disable & embed subtle light-blue entry into web Settings)
-        LinearLayout switchRow = makeRow(context, density);
-        TextView switchLabel = makePrimaryLabel(context, context.getString(R.string.mini_menu_switcher_toggle), primaryText);
-        switchLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Switch switcherToggle = new Switch(context);
-        switcherToggle.setChecked(switcherEnabled);
-        switcherToggle.setOnCheckedChangeListener((btn, checked) -> {
+        // 4. Running mode 3-way selector (Dual | Gemini Only | AGY Only)
+        LinearLayout modeCol = new LinearLayout(context);
+        modeCol.setOrientation(LinearLayout.VERTICAL);
+        modeCol.setPadding(dp(density, 2), dp(density, 9), dp(density, 2), dp(density, 9));
+
+        TextView modeLabel = makePrimaryLabel(context, context.getString(R.string.mini_menu_app_mode), primaryText);
+        modeLabel.setPadding(0, 0, 0, dp(density, 7));
+        modeCol.addView(modeLabel);
+
+        LinearLayout modeSegWrap = new LinearLayout(context);
+        modeSegWrap.setOrientation(LinearLayout.HORIZONTAL);
+        modeSegWrap.setPadding(dp(density, 2), dp(density, 2), dp(density, 2), dp(density, 2));
+        modeSegWrap.setBackground(roundedRect(segBg, dp(density, 10), 0, 0));
+
+        TextView dualSeg = makeEqualSegmentButton(
+                context, density, context.getString(R.string.mini_menu_mode_dual),
+                appMode == MainActivity.MODE_DUAL, segActiveBg, accentBlue, secondaryText);
+        TextView gemOnlySeg = makeEqualSegmentButton(
+                context, density, context.getString(R.string.mini_menu_mode_gemini_only),
+                appMode == MainActivity.MODE_GEMINI_ONLY, segActiveBg, accentBlue, secondaryText);
+        TextView agyOnlySeg = makeEqualSegmentButton(
+                context, density, context.getString(R.string.mini_menu_mode_agy_only),
+                appMode == MainActivity.MODE_AGY_ONLY, segActiveBg, accentBlue, secondaryText);
+
+        dualSeg.setOnClickListener(v -> {
             popup.dismiss();
-            cb.onToggleSwitcherEnabled(checked);
+            cb.onSelectAppMode(MainActivity.MODE_DUAL);
         });
-        switchRow.addView(switchLabel);
-        switchRow.addView(switcherToggle);
-        card.addView(switchRow);
+        gemOnlySeg.setOnClickListener(v -> {
+            popup.dismiss();
+            cb.onSelectAppMode(MainActivity.MODE_GEMINI_ONLY);
+        });
+        agyOnlySeg.setOnClickListener(v -> {
+            popup.dismiss();
+            cb.onSelectAppMode(MainActivity.MODE_AGY_ONLY);
+        });
+
+        modeSegWrap.addView(dualSeg);
+        modeSegWrap.addView(gemOnlySeg);
+        modeSegWrap.addView(agyOnlySeg);
+        modeCol.addView(modeSegWrap);
+        card.addView(modeCol);
 
         card.addView(makeDivider(context, density, dividerColor));
 
@@ -209,7 +241,7 @@ final class OrbitMiniMenu {
         });
         actionsRow.addView(reloadBtn);
 
-        if (antigravityLoaded) {
+        if (antigravityLoaded && appMode != MainActivity.MODE_AGY_ONLY) {
             TextView reclaimBtn = makeActionChip(context, density, context.getString(R.string.mini_menu_reclaim_short), segBg, secondaryText);
             LinearLayout.LayoutParams reclaimLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             reclaimLp.setMarginStart(dp(density, 8));
@@ -224,7 +256,7 @@ final class OrbitMiniMenu {
 
         // Compute clean anchor position near switcher or centered if switcher is hidden
         card.measure(
-                View.MeasureSpec.makeMeasureSpec(dp(density, 268), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(cardWidthPx, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         );
         int menuW = card.getMeasuredWidth();
@@ -295,6 +327,21 @@ final class OrbitMiniMenu {
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         tv.setGravity(Gravity.CENTER);
         tv.setPadding(dp(d, 10), dp(d, 5), dp(d, 10), dp(d, 5));
+        updateSegmentStyle(tv, active, d, activeBg, activeColor, inactiveColor);
+        return tv;
+    }
+
+    private static TextView makeEqualSegmentButton(
+            Context ctx, float d, String text, boolean active,
+            int activeBg, int activeColor, int inactiveColor
+    ) {
+        TextView tv = new TextView(ctx);
+        tv.setText(text);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
+        tv.setGravity(Gravity.CENTER);
+        tv.setSingleLine(true);
+        tv.setPadding(dp(d, 6), dp(d, 6), dp(d, 6), dp(d, 6));
+        tv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         updateSegmentStyle(tv, active, d, activeBg, activeColor, inactiveColor);
         return tv;
     }

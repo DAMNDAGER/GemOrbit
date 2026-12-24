@@ -45,8 +45,16 @@
     <string name="mini_menu_battery_restricted">Restricted · Fix ›</string>
     <string name="mini_menu_default_tab">Default launch</string>
     <string name="mini_menu_switcher_toggle">Floating switcher</string>
+    <string name="mini_menu_app_mode">Running mode</string>
+    <string name="mini_menu_mode_dual">Dual</string>
+    <string name="mini_menu_mode_gemini_only">Gemini only</string>
+    <string name="mini_menu_mode_agy_only">AGY only</string>
     <string name="mini_menu_reclaim_short">Release AGY</string>
     <string name="switcher_off_dialog_title">Floating Switcher Hidden</string>
     <string name="switcher_off_dialog_message">GemOrbit settings have been subtly integrated into the webpage Settings menu (highlighted in soft light blue). You can also long-press the GemOrbit app icon on your home screen anytime to reopen settings.</string>
+    <string name="mode_gemini_only_dialog_title">Antigravity Disabled</string>
+    <string name="mode_gemini_only_dialog_message">Antigravity has been completely disabled and released from memory, and the floating switcher is hidden. GemOrbit settings are subtly integrated in the Gemini Settings menu (in soft light blue), or long-press the GemOrbit app icon anytime to switch back.</string>
+    <string name="mode_agy_only_dialog_title">Gemini Disabled</string>
+    <string name="mode_agy_only_dialog_message">Gemini has been completely disabled and released from memory, and the floating switcher is hidden. GemOrbit settings are subtly integrated in the Antigravity Settings menu (in soft light blue), or long-press the GemOrbit app icon anytime to switch back.</string>
     <string name="switcher_off_dialog_ok">Got it</string>
 </resources>

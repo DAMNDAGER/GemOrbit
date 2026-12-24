@@ -44,8 +44,16 @@
     <string name="mini_menu_battery_restricted">受限 · 去修改 ›</string>
     <string name="mini_menu_default_tab">默认启动页</string>
     <string name="mini_menu_switcher_toggle">悬浮球切换</string>
+    <string name="mini_menu_app_mode">运行模式</string>
+    <string name="mini_menu_mode_dual">双端</string>
+    <string name="mini_menu_mode_gemini_only">仅 Gemini</string>
+    <string name="mini_menu_mode_agy_only">仅 AGY</string>
     <string name="mini_menu_reclaim_short">释放 AGY 内存</string>
     <string name="switcher_off_dialog_title">已关闭悬浮球切换</string>
     <string name="switcher_off_dialog_message">GemOrbit 快捷设置已优雅融入网页的「设置」菜单中（以淡蓝色项标出），随时可点击重新开启；你也可以长按桌面 GemOrbit 图标直接打开设置。</string>
+    <string name="mode_gemini_only_dialog_title">已彻底关闭 Antigravity</string>
+    <string name="mode_gemini_only_dialog_message">已彻底关闭并释放 Antigravity，同时隐藏悬浮球。GemOrbit 快捷设置已淡蓝色融入 Gemini 的「设置」菜单中，也可长按桌面 GemOrbit 图标随时切回双端模式。</string>
+    <string name="mode_agy_only_dialog_title">已彻底关闭 Gemini</string>
+    <string name="mode_agy_only_dialog_message">已彻底关闭并释放 Gemini，同时隐藏悬浮球。GemOrbit 快捷设置已淡蓝色融入 Antigravity 的「设置」菜单中，也可长按桌面 GemOrbit 图标随时切回双端模式。</string>
     <string name="switcher_off_dialog_ok">知道了</string>
 </resources>

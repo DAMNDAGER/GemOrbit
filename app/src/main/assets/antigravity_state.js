@@ -663,7 +663,7 @@
     lastRunning = running;
     lastWaiting = waiting;
     syncWebLock(running || waiting || sendIntentPending);
-    if (isTop) syncSettingsEntry();
+    syncSettingsEntry();
     if (forcePost === true || sig !== lastStateSig) {
       lastStateSig = sig;
       post({
@@ -691,6 +691,11 @@
     } catch (e) {}
     return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
   }
+  function dismissAgWebMenu() {
+    try {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+    } catch (e) {}
+  }
   function buildSettingsEntryNode() {
     var dark = isDarkUi();
     var isZh = /^zh/i.test(navigator.language || '');
@@ -713,29 +718,87 @@
     btn.addEventListener('click', function (e) {
       e.preventDefault();
       e.stopPropagation();
+      dismissAgWebMenu();
       post({ type: 'open_mini_menu', tab: 'antigravity' });
     });
     return btn;
   }
+  function pickAgSettingsTarget() {
+    var list = document.querySelectorAll('[role="menu"],[role="dialog"],nav,aside');
+    var cands = [];
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i];
+      if (!isVisible(p)) continue;
+      var txt = norm(p.textContent);
+      if (txt && txt.length < 1600 && RE_AG_SETTINGS_HINT.test(txt)) {
+        cands.push(p);
+      }
+    }
+    if (!cands.length) return null;
+    // Keep only innermost matching containers, preferring [role="menu"]/dialog over nav/aside
+    var best = null;
+    var bestScore = -1;
+    for (var j = 0; j < cands.length; j++) {
+      var c = cands[j];
+      var containsChild = false;
+      for (var k = 0; k < cands.length; k++) {
+        if (j !== k && c.contains(cands[k])) { containsChild = true; break; }
+      }
+      if (containsChild) continue;
+      var role = (c.getAttribute('role') || '').toLowerCase();
+      var score = (role === 'menu') ? 3 : (role === 'dialog' ? 2 : 1);
+      if (score > bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+    return best;
+  }
   function syncSettingsEntry() {
     try {
+      var existing = document.querySelectorAll('[data-gemorbit-settings-entry="1"]');
       if (!window.__gemOrbitSwitcherOff) {
-        var old = document.querySelectorAll('[data-gemorbit-settings-entry="1"]');
-        for (var r = 0; r < old.length; r++) old[r].remove();
+        for (var r = 0; r < existing.length; r++) existing[r].remove();
         return;
       }
-      var panels = document.querySelectorAll('[role="menu"],[role="dialog"],nav,aside');
-      for (var i = 0; i < panels.length; i++) {
-        var p = panels[i];
-        if (!isVisible(p) || p.querySelector('[data-gemorbit-settings-entry="1"]')) continue;
-        var txt = norm(p.textContent);
-        if (txt && txt.length < 1200 && RE_AG_SETTINGS_HINT.test(txt)) {
-          p.appendChild(buildSettingsEntryNode());
+      var target = pickAgSettingsTarget();
+      if (!target) {
+        for (var k = 0; k < existing.length; k++) existing[k].remove();
+        return;
+      }
+      var kept = null;
+      for (var i = 0; i < existing.length; i++) {
+        if (!kept && existing[i].parentNode === target) {
+          kept = existing[i];
+        } else {
+          existing[i].remove();
         }
+      }
+      if (!kept) {
+        target.appendChild(buildSettingsEntryNode());
       }
     } catch (e) {}
   }
-  if (isTop) window.__gemOrbitSyncSettingsEntry = syncSettingsEntry;
+  window.__gemOrbitSyncSettingsEntry = syncSettingsEntry;
+
+  try {
+    if (window.gemOrbitBridge) {
+      var prevOnMsg = window.gemOrbitBridge.onmessage;
+      window.gemOrbitBridge.onmessage = function (ev) {
+        try {
+          var d = JSON.parse(ev && ev.data ? ev.data : '{}');
+          if (d && d.type === 'switcher_state') {
+            window.__gemOrbitSwitcherOff = !!d.off;
+            syncSettingsEntry();
+          }
+        } catch (e) {}
+        if (typeof prevOnMsg === 'function') {
+          try { prevOnMsg(ev); } catch (e) {}
+        }
+      };
+    }
+  } catch (e) {}
+  post({ type: 'bridge_ready', tab: 'antigravity', frame: frameRole });
 
   window.__gemOrbitInspect = function () { inspectAntigravity(true); };
 

@@ -112,6 +112,11 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private static final String KEY_BG_ALERTS = "bg_alerts_enabled";
     private static final String KEY_DEFAULT_START_TAB = "default_start_tab";
     private static final String KEY_SWITCHER_ENABLED = "switcher_enabled";
+    private static final String KEY_APP_MODE = "app_mode";
+
+    static final int MODE_DUAL = 0;
+    static final int MODE_GEMINI_ONLY = 1;
+    static final int MODE_AGY_ONLY = 2;
 
     private static final int TAB_GEMINI = 0;
     private static final int TAB_ANTIGRAVITY = 1;
@@ -139,6 +144,9 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     // script only acts inside Gemini/Antigravity pages and onFrameMessage() checks the page again.
     private static final Set<String> FRAME_ORIGINS = Collections.singleton("*");
     private final java.util.Map<String, androidx.webkit.JavaScriptReplyProxy> frameProxies = new java.util.HashMap<>();
+    private androidx.webkit.JavaScriptReplyProxy gemBridgeProxy = null;
+    private androidx.webkit.JavaScriptReplyProxy agTopBridgeProxy = null;
+    private androidx.webkit.JavaScriptReplyProxy agSubBridgeProxy = null;
 
     private final Context context = this;
     private FrameLayout rootContainer;
@@ -197,6 +205,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private static final long AG_BG_GRACE_MS = 90_000L;
     private boolean bgAlertsEnabled = false;
     private boolean defaultStartAntigravity = false;
+    private int appMode = MODE_DUAL;
     private boolean switcherEnabled = true;
     private android.widget.PopupWindow activeMiniMenu = null;
     private boolean backgroundMonitorArmed = false;
@@ -408,7 +417,14 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
         bgAlertsEnabled = sp.getBoolean(KEY_BG_ALERTS, false);
         defaultStartAntigravity = sp.getInt(KEY_DEFAULT_START_TAB, TAB_GEMINI) == TAB_ANTIGRAVITY;
-        switcherEnabled = sp.getBoolean(KEY_SWITCHER_ENABLED, true);
+        int savedMode = sp.getInt(KEY_APP_MODE, -1);
+        if (savedMode == MODE_DUAL || savedMode == MODE_GEMINI_ONLY || savedMode == MODE_AGY_ONLY) {
+            appMode = savedMode;
+        } else {
+            boolean legacySwitcher = sp.getBoolean(KEY_SWITCHER_ENABLED, true);
+            appMode = legacySwitcher ? MODE_DUAL : (defaultStartAntigravity ? MODE_AGY_ONLY : MODE_GEMINI_ONLY);
+        }
+        switcherEnabled = (appMode == MODE_DUAL);
 
         pageColor = savedBarColor();
         geminiPageColor = pageColor;
@@ -419,8 +435,12 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         chatCookieManager = CookieManager.getInstance();
         chatCookieManager.setAcceptCookie(true);
 
-        // Cold start: ONLY initialize Gemini WebView (zero Antigravity memory overhead)
-        configureWebView(chatWebView, TAB_GEMINI);
+        // Cold start: initialize only the enabled engine (zero idle WebView overhead)
+        if (appMode == MODE_AGY_ONLY) {
+            reclaimGeminiWebView();
+        } else {
+            configureWebView(chatWebView, TAB_GEMINI);
+        }
 
         if (orbitSwitcher != null) {
             orbitSwitcher.setSwitcherEnabled(switcherEnabled);
@@ -488,9 +508,16 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
         }
 
-        focusPromptPending = isAssistIntent(getIntent());
+        focusPromptPending = (appMode != MODE_AGY_ONLY) && isAssistIntent(getIntent());
         boolean explicitGemini = isGeminiRouteIntent(getIntent()) || focusPromptPending;
-        boolean startAg = isAntigravityRouteIntent(getIntent()) || (!explicitGemini && defaultStartAntigravity);
+        boolean startAg;
+        if (appMode == MODE_AGY_ONLY) {
+            startAg = true;
+        } else if (appMode == MODE_GEMINI_ONLY) {
+            startAg = false;
+        } else {
+            startAg = isAntigravityRouteIntent(getIntent()) || (!explicitGemini && defaultStartAntigravity);
+        }
         if (startAg) {
             mainFrameError = false;
             hideStatusOverlay();
@@ -772,13 +799,17 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                 Log.w(TAG, "[onRenderProcessGone] tab=" + tab + " didCrash=" + (detail != null && detail.didCrash()));
                 if (view == antigravityWebView) {
                     reclaimAntigravityWebView(false);
-                    if (activeTab == TAB_ANTIGRAVITY && isForeground) {
+                    if (appMode != MODE_GEMINI_ONLY && activeTab == TAB_ANTIGRAVITY && isForeground) {
                         switchToTab(TAB_ANTIGRAVITY, false);
                     }
                     return true;
                 }
                 if (view == chatWebView) {
-                    recoverGeminiWebView();
+                    if (appMode == MODE_AGY_ONLY) {
+                        reclaimGeminiWebView();
+                    } else {
+                        recoverGeminiWebView();
+                    }
                     return true;
                 }
                 return false;
@@ -826,10 +857,13 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             WebViewCompat.addWebMessageListener(wv, BRIDGE_JS_OBJECT, bridgeOrigins,
                     (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
                         if (isMainFrame) {
-                            onBridgeMessage(message.getData(), true);
+                            if (tab == TAB_GEMINI) gemBridgeProxy = replyProxy;
+                            else if (tab == TAB_ANTIGRAVITY) agTopBridgeProxy = replyProxy;
+                            onBridgeMessage(message.getData(), true, replyProxy);
                         } else if (tab == TAB_ANTIGRAVITY
                                 && ANTIGRAVITY_SUBFRAME_ORIGIN.equals(originKey(String.valueOf(sourceOrigin)))) {
-                            onBridgeMessage(message.getData(), false);
+                            agSubBridgeProxy = replyProxy;
+                            onBridgeMessage(message.getData(), false, replyProxy);
                         }
                     });
             WebViewCompat.addDocumentStartJavaScript(wv, readAsset("notify_bridge.js"), bridgeOrigins);
@@ -891,6 +925,11 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     }
 
     private void switchToTab(int targetTab, boolean animate) {
+        if (appMode == MODE_GEMINI_ONLY && targetTab == TAB_ANTIGRAVITY) {
+            targetTab = TAB_GEMINI;
+        } else if (appMode == MODE_AGY_ONLY && targetTab == TAB_GEMINI) {
+            targetTab = TAB_ANTIGRAVITY;
+        }
         int prevTab = activeTab;
         boolean newlyCreated = false;
         if (targetTab == TAB_ANTIGRAVITY) {
@@ -933,6 +972,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             applyTabVisibilityTransition(antigravityWebView, chatWebView, animate && prevTab != targetTab, true);
             pageColor = agPageColor;
         } else {
+            boolean gemCreated = ensureGeminiWebView();
             activeTab = TAB_GEMINI;
             hideStatusOverlay();
             if (chatWebView != null) {
@@ -941,8 +981,9 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     chatWebView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
                 }
-                if (lastGeminiUrl == null) {
-                    String url = initialGeminiUrl();
+                if (gemCreated || lastGeminiUrl == null) {
+                    String url = (lastGeminiUrl != null && lastGeminiUrl.startsWith(GEMINI_ORIGIN))
+                            ? lastGeminiUrl : initialGeminiUrl();
                     lastGeminiUrl = url;
                     chatWebView.loadUrl(url);
                 }
@@ -1100,6 +1141,8 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         } catch (Exception ignored) {
         }
         antigravityWebView = null;
+        agTopBridgeProxy = null;
+        agSubBridgeProxy = null;
         frameProxies.remove(ANTIGRAVITY_ORIGIN);
         frameProxies.remove(ANTIGRAVITY_SUBFRAME_ORIGIN);
         agState = AntigravityState.DESTROYED;
@@ -1125,6 +1168,48 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         if (showToast) {
             Toast.makeText(context, R.string.toast_ag_reclaimed, Toast.LENGTH_SHORT).show();
         }
+    }
+
+    private boolean ensureGeminiWebView() {
+        if (chatWebView != null) return false;
+        if (webViewHost == null || isFinishing()) return false;
+        WebView fresh = new WebView(this);
+        fresh.setId(R.id.chatWebView);
+        fresh.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        webViewHost.addView(fresh, 0);
+        chatWebView = fresh;
+        configureWebView(chatWebView, TAB_GEMINI);
+        return true;
+    }
+
+    private void reclaimGeminiWebView() {
+        barHandler.removeCallbacks(geminiDoneDebounceRunnable);
+        if (chatWebView == null) return;
+        try {
+            String url = chatWebView.getUrl();
+            if (url != null && url.startsWith(GEMINI_ORIGIN)) {
+                lastGeminiUrl = url;
+            }
+        } catch (Exception ignored) {
+        }
+        if (webViewHost != null) webViewHost.removeView(chatWebView);
+        try {
+            chatWebView.animate().cancel();
+            chatWebView.stopLoading();
+            chatWebView.loadUrl("about:blank");
+            chatWebView.removeAllViews();
+            chatWebView.destroy();
+        } catch (Exception ignored) {
+        }
+        chatWebView = null;
+        gemBridgeProxy = null;
+        frameProxies.remove(GEMINI_ORIGIN);
+        geminiRunning = false;
+        geminiNeedsYou = false;
+        geminiSendPendingUntilMs = 0L;
+        pendingRecoveryUrl = null;
+        updateSwitcherBadge();
     }
 
     private void syncWebViewBgFlag(WebView wv, boolean bg) {
@@ -1188,6 +1273,15 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         }
     }
 
+    private void pushSwitcherState(androidx.webkit.JavaScriptReplyProxy proxy) {
+        if (proxy == null) return;
+        try {
+            boolean off = !switcherEnabled;
+            proxy.postMessage("{\"type\":\"switcher_state\",\"off\":" + off + "}");
+        } catch (Exception ignored) {
+        }
+    }
+
     private void syncWebViewSwitcherFlag(WebView wv) {
         if (wv == null) return;
         try {
@@ -1198,6 +1292,14 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                     null);
         } catch (Exception ignored) {
         }
+    }
+
+    private void syncAllSwitcherFlags() {
+        pushSwitcherState(gemBridgeProxy);
+        pushSwitcherState(agTopBridgeProxy);
+        pushSwitcherState(agSubBridgeProxy);
+        syncWebViewSwitcherFlag(chatWebView);
+        syncWebViewSwitcherFlag(antigravityWebView);
     }
 
     private void openSystemNotificationSettings() {
@@ -1227,7 +1329,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                 bgAlertsEnabled,
                 isIgnoringBatteryOptimizations(),
                 defaultStartAntigravity,
-                switcherEnabled,
+                appMode,
                 antigravityWebView != null,
                 new OrbitMiniMenu.Callbacks() {
                     @Override
@@ -1254,8 +1356,8 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                     }
 
                     @Override
-                    public void onToggleSwitcherEnabled(boolean enabled) {
-                        setSwitcherEnabled(enabled);
+                    public void onSelectAppMode(int mode) {
+                        setAppMode(mode);
                     }
 
                     @Override
@@ -1271,24 +1373,38 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         );
     }
 
-    private void setSwitcherEnabled(boolean enabled) {
-        if (this.switcherEnabled == enabled) return;
-        this.switcherEnabled = enabled;
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_SWITCHER_ENABLED, enabled).apply();
+    private void setAppMode(int mode) {
+        if (mode != MODE_DUAL && mode != MODE_GEMINI_ONLY && mode != MODE_AGY_ONLY) return;
+        if (this.appMode == mode) return;
+        this.appMode = mode;
+        this.switcherEnabled = (mode == MODE_DUAL);
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putInt(KEY_APP_MODE, mode)
+                .putBoolean(KEY_SWITCHER_ENABLED, switcherEnabled)
+                .apply();
         if (orbitSwitcher != null) {
-            orbitSwitcher.setSwitcherEnabled(enabled);
+            orbitSwitcher.setSwitcherEnabled(switcherEnabled);
         }
-        syncWebViewSwitcherFlag(chatWebView);
-        syncWebViewSwitcherFlag(antigravityWebView);
-        if (!enabled) {
-            if (activeTab == TAB_GEMINI && antigravityWebView != null && !isAntigravityWorkActive()) {
-                reclaimAntigravityWebView(false);
-            }
+        if (mode == MODE_GEMINI_ONLY) {
+            switchToTab(TAB_GEMINI, false);
+            reclaimAntigravityWebView(false);
+            syncAllSwitcherFlags();
             new AlertDialog.Builder(this)
-                    .setTitle(R.string.switcher_off_dialog_title)
-                    .setMessage(R.string.switcher_off_dialog_message)
+                    .setTitle(R.string.mode_gemini_only_dialog_title)
+                    .setMessage(R.string.mode_gemini_only_dialog_message)
                     .setPositiveButton(R.string.switcher_off_dialog_ok, null)
                     .show();
+        } else if (mode == MODE_AGY_ONLY) {
+            switchToTab(TAB_ANTIGRAVITY, false);
+            reclaimGeminiWebView();
+            syncAllSwitcherFlags();
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.mode_agy_only_dialog_title)
+                    .setMessage(R.string.mode_agy_only_dialog_message)
+                    .setPositiveButton(R.string.switcher_off_dialog_ok, null)
+                    .show();
+        } else {
+            syncAllSwitcherFlags();
         }
     }
 
@@ -1320,12 +1436,17 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         return new AgApprovalInfo(cardId, frame, prompt);
     }
 
-    private void onBridgeMessage(String raw, boolean isMainFrame) {
+    private void onBridgeMessage(String raw, boolean isMainFrame, androidx.webkit.JavaScriptReplyProxy replyProxy) {
         if (raw == null || raw.isEmpty()) return;
         try {
             JSONObject obj = new JSONObject(raw);
             String type = obj.optString("type");
             String tab = obj.optString("tab");
+
+            if ("bridge_ready".equals(type)) {
+                runOnUiThread(() -> pushSwitcherState(replyProxy));
+                return;
+            }
 
             if ("open_mini_menu".equals(type)) {
                 runOnUiThread(() -> showSwitcherMenu(null));
@@ -1565,8 +1686,13 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     }
 
     private void recoverGeminiWebView() {
+        if (appMode == MODE_AGY_ONLY) {
+            reclaimGeminiWebView();
+            return;
+        }
         String resumeUrl = lastGeminiUrl != null ? lastGeminiUrl : initialGeminiUrl();
-        frameProxies.clear();
+        gemBridgeProxy = null;
+        frameProxies.remove(GEMINI_ORIGIN);
         if (chatWebView != null) {
             if (webViewHost != null) webViewHost.removeView(chatWebView);
             try {
@@ -1649,9 +1775,14 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     }
 
     private void startInitialLoad() {
+        if (appMode == MODE_AGY_ONLY) {
+            switchToTab(TAB_ANTIGRAVITY, false);
+            return;
+        }
         mainFrameError = false;
         hideStatusOverlay();
         showSplash();
+        ensureGeminiWebView();
         String target = failedUrl != null ? failedUrl : initialGeminiUrl();
         failedUrl = null;
         lastGeminiUrl = target;
@@ -1665,9 +1796,13 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         if (wv != null && cur != null && cur.startsWith("http")) {
             wv.stopLoading();
             wv.loadUrl(cur);
-        } else if (activeTab == TAB_ANTIGRAVITY && antigravityWebView != null) {
-            antigravityWebView.loadUrl(isResumableAntigravityUrl(lastAntigravityUrl)
-                    ? lastAntigravityUrl : initialAntigravityUrl());
+        } else if (appMode == MODE_AGY_ONLY || (activeTab == TAB_ANTIGRAVITY && antigravityWebView != null)) {
+            if (antigravityWebView != null) {
+                antigravityWebView.loadUrl(isResumableAntigravityUrl(lastAntigravityUrl)
+                        ? lastAntigravityUrl : initialAntigravityUrl());
+            } else {
+                switchToTab(TAB_ANTIGRAVITY, false);
+            }
         } else {
             startInitialLoad();
         }
@@ -2189,6 +2324,13 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
 
     @Override
     protected void onDestroy() {
+        if (activeMiniMenu != null) {
+            try {
+                if (activeMiniMenu.isShowing()) activeMiniMenu.dismiss();
+            } catch (Exception ignored) {
+            }
+            activeMiniMenu = null;
+        }
         cancelSplashAnimations();
         barHandler.removeCallbacks(barStartDebounce);
         barHandler.removeCallbacks(barSampler);
@@ -2240,7 +2382,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             return;
         }
         if (handleRouteIntent(intent, true)) return;
-        if (isAssistIntent(intent)) {
+        if (isAssistIntent(intent) && appMode != MODE_AGY_ONLY) {
             if (activeTab != TAB_GEMINI) switchToTab(TAB_GEMINI);
             if (chatWebView != null) {
                 if (hasLoadedOnce) focusPrompt();
@@ -2252,16 +2394,16 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private boolean handleRouteIntent(Intent intent, boolean animate) {
         if (intent == null) return false;
         if (ACTION_OPEN_ANTIGRAVITY.equals(intent.getAction())) {
-            switchToTab(TAB_ANTIGRAVITY, animate);
+            if (appMode != MODE_GEMINI_ONLY) switchToTab(TAB_ANTIGRAVITY, animate);
             return true;
         }
         String targetTab = intent.getStringExtra(NotificationHelper.EXTRA_TARGET_TAB);
         if (NotificationHelper.TAB_ANTIGRAVITY.equals(targetTab)) {
-            switchToTab(TAB_ANTIGRAVITY, animate);
+            if (appMode != MODE_GEMINI_ONLY) switchToTab(TAB_ANTIGRAVITY, animate);
             return true;
         }
         if (NotificationHelper.TAB_GEMINI.equals(targetTab)) {
-            switchToTab(TAB_GEMINI, animate);
+            if (appMode != MODE_AGY_ONLY) switchToTab(TAB_GEMINI, animate);
             return true;
         }
         return false;

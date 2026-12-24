@@ -224,6 +224,15 @@
     } catch (e) {}
     return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
   }
+  function dismissWebSettingsMenu() {
+    try {
+      var backdrops = document.querySelectorAll('.cdk-overlay-backdrop');
+      for (var i = 0; i < backdrops.length; i++) {
+        if (isVisible(backdrops[i])) backdrops[i].click();
+      }
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+    } catch (e) {}
+  }
   function buildSettingsEntryNode() {
     var dark = isDarkUi();
     var isZh = /^zh/i.test(navigator.language || '');
@@ -247,29 +256,73 @@
     btn.addEventListener('click', function (e) {
       e.preventDefault();
       e.stopPropagation();
+      dismissWebSettingsMenu();
       post({ type: 'open_mini_menu', tab: 'gemini' });
     });
     return btn;
   }
+  function pickSettingsTarget() {
+    // 1. Prefer innermost open Material popup menu content (never [role="menu"] parent + child)
+    var menus = document.querySelectorAll('.mat-mdc-menu-content');
+    for (var i = 0; i < menus.length; i++) {
+      var m = menus[i];
+      if (!isVisible(m)) continue;
+      var mt = norm(m.textContent);
+      if (mt && RE_SETTINGS_MENU_HINT.test(mt)) return m;
+    }
+    // 2. Fallback to side-drawer Settings & Help container only when no popup menu is open
+    var sidebars = document.querySelectorAll('bard-sidenav .settings-and-help-container');
+    for (var j = 0; j < sidebars.length; j++) {
+      var s = sidebars[j];
+      if (isVisible(s)) return s;
+    }
+    return null;
+  }
   function syncSettingsEntry() {
     try {
+      var existing = document.querySelectorAll('[data-gemorbit-settings-entry="1"]');
       if (!window.__gemOrbitSwitcherOff) {
-        var old = document.querySelectorAll('[data-gemorbit-settings-entry="1"]');
-        for (var r = 0; r < old.length; r++) old[r].remove();
+        for (var r = 0; r < existing.length; r++) existing[r].remove();
         return;
       }
-      var panels = document.querySelectorAll('.mat-mdc-menu-content,[role="menu"],bard-sidenav .settings-and-help-container,mat-drawer .mat-drawer-inner-container');
-      for (var i = 0; i < panels.length; i++) {
-        var p = panels[i];
-        if (!isVisible(p) || p.querySelector('[data-gemorbit-settings-entry="1"]')) continue;
-        var txt = norm(p.textContent);
-        if (txt && RE_SETTINGS_MENU_HINT.test(txt)) {
-          p.appendChild(buildSettingsEntryNode());
+      var target = pickSettingsTarget();
+      if (!target) {
+        for (var k = 0; k < existing.length; k++) existing[k].remove();
+        return;
+      }
+      var kept = null;
+      for (var i = 0; i < existing.length; i++) {
+        if (!kept && existing[i].parentNode === target) {
+          kept = existing[i];
+        } else {
+          existing[i].remove();
         }
+      }
+      if (!kept) {
+        target.appendChild(buildSettingsEntryNode());
       }
     } catch (e) {}
   }
   window.__gemOrbitSyncSettingsEntry = syncSettingsEntry;
+
+  try {
+    if (window.gemOrbitBridge) {
+      var prevOnMsg = window.gemOrbitBridge.onmessage;
+      window.gemOrbitBridge.onmessage = function (ev) {
+        try {
+          var d = JSON.parse(ev && ev.data ? ev.data : '{}');
+          if (d && d.type === 'switcher_state') {
+            window.__gemOrbitSwitcherOff = !!d.off;
+            syncSettingsEntry();
+          }
+        } catch (e) {}
+        if (typeof prevOnMsg === 'function') {
+          try { prevOnMsg(ev); } catch (e) {}
+        }
+      };
+    }
+  } catch (e) {}
+  post({ type: 'bridge_ready', tab: 'gemini' });
 
   window.__gemOrbitInspect = function () { inspectGemini(true); };
 
