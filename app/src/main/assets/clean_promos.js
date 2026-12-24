@@ -31,11 +31,17 @@
     '[role="dialog"] button,[role="dialog"] [role="button"],[role="dialog"] mat-icon,[role="dialog"] svg,[aria-modal="true"] button,[aria-modal="true"] [role="button"],[aria-modal="true"] mat-icon,[aria-modal="true"] svg{user-select:none!important;-webkit-user-select:none!important}'
   ].join('\n');
 
+  var lastPath = '';
+  var promoScanUntilTs = Date.now() + 12000;
   function syncSelectablePageAttr() {
     try {
       var root = document.documentElement;
       if (!root) return;
       var p = location.pathname || '';
+      if (p !== lastPath) {
+        lastPath = p;
+        promoScanUntilTs = Math.max(promoScanUntilTs, Date.now() + 5000);
+      }
       var isMemPage = /(?:saved-info|personalization|memor|mystuff|settings)/i.test(p);
       if (isMemPage) root.setAttribute('data-glp-selectable-page', '1');
       else root.removeAttribute('data-glp-selectable-page');
@@ -166,17 +172,16 @@
     return false;
   }
 
-  var scrolling = false;
-  var scrollEndTimer = 0;
+  var lastScrollTs = 0;
   function onScrollActivity() {
-    scrolling = true;
-    clearTimeout(scrollEndTimer);
-    scrollEndTimer = setTimeout(function () { scrolling = false; }, 350);
+    lastScrollTs = Date.now();
   }
 
   function scan() {
     syncSelectablePageAttr();
-    if (!document.body || document.hidden || scrolling) return;
+    var now = Date.now();
+    if (!document.body || document.hidden || (now - lastScrollTs) < 350) return;
+    if (now > promoScanUntilTs) return;
     var nodes = document.querySelectorAll('a,button,[role="button"]');
     var vh = window.innerHeight || 640;
     for (var i = 0; i < nodes.length; i++) {
@@ -226,7 +231,7 @@
 
   var scanTimer = 0;
   function scheduleScan() {
-    if (scanTimer || scrolling) return;
+    if (scanTimer || (Date.now() - lastScrollTs) < 350) return;
     scanTimer = setTimeout(function () {
       scanTimer = 0;
       scan();

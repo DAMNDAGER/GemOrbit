@@ -212,6 +212,8 @@
   var RE_WAITING_ACTIVE = /(?:timer\s+running|waiting\s+for\s+(?:timer|wakeup|schedule|background|task)|sleeping\s+for|countdown|计时中|定时中|等待定时|等待唤醒|后台等待|倒计时)/i;
 
   var lastStateSig = '';
+  var lastRunning = false;
+  var lastWaiting = false;
   var scanTimer = 0;
   var waitLeaseTimer = 0;
   var cardSeq = 0;
@@ -223,6 +225,22 @@
   var trackedWaitTailLen = 0;
   var sendIntentPending = false;
   var sendBaselineLen = 0;
+  var activeLockRelease = null;
+
+  // Hold a standard Web Lock only while Antigravity is actively running/waiting so Chromium exempts the page from freezing
+  function syncWebLock(active) {
+    if (active) {
+      if (activeLockRelease || !navigator.locks || typeof navigator.locks.request !== 'function') return;
+      try {
+        navigator.locks.request('gemorbit-ag-' + frameRole + '-active', function () {
+          return new Promise(function (resolve) { activeLockRelease = resolve; });
+        }).catch(function () { activeLockRelease = null; });
+      } catch (e) {}
+    } else if (activeLockRelease) {
+      try { activeLockRelease(); } catch (e) {}
+      activeLockRelease = null;
+    }
+  }
 
   function norm(s) {
     return (s || '').replace(/\s+/g, ' ').trim();
@@ -230,6 +248,7 @@
 
   function isVisible(el) {
     if (!el || !el.isConnected) return false;
+    if (el.offsetParent === null && (!el.getClientRects || el.getClientRects().length === 0)) return false;
     var r = el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return false;
     var cs = getComputedStyle(el);
@@ -318,7 +337,7 @@
       }
     }
 
-    var cands = root.querySelectorAll('[role="status"],[data-status],button,code,span,div');
+    var cands = root.querySelectorAll('[role="status"],[data-status],[class*="chip" i],[class*="timer" i],[class*="wait" i],[class*="step" i],[class*="tool" i],[class*="badge" i],button,code');
     var startIdx = Math.max(0, cands.length - 90);
     for (var i = cands.length - 1; i >= startIdx; i--) {
       var el = cands[i];
@@ -463,7 +482,7 @@
   }
 
   // Secondary Layer: Generic fallback for dialogs & future non-ask-question approval prompts
-  function detectFallbackApprovalCard() {
+  function detectFallbackApprovalCard(preloadedBtns) {
     if (!document.body) return null;
 
     var dialogs = document.querySelectorAll('[role="dialog"],[role="alertdialog"]');
@@ -485,7 +504,7 @@
       }
     }
 
-    var allBtns = document.querySelectorAll('button,[role="button"]');
+    var allBtns = preloadedBtns || document.querySelectorAll('button,[role="button"]');
     var checkedContainers = [];
     var minIdx = Math.max(0, allBtns.length - 60);
     for (var i = allBtns.length - 1; i >= minIdx; i--) {
@@ -524,8 +543,8 @@
     return null;
   }
 
-  function detectApprovalCard() {
-    return detectOfficialApprovalCard() || detectFallbackApprovalCard();
+  function detectApprovalCard(preloadedBtns) {
+    return detectOfficialApprovalCard() || detectFallbackApprovalCard(preloadedBtns);
   }
 
   function mainTextLen() {
@@ -539,9 +558,10 @@
     var running = false;
     var needsYou = false;
     var approval = null;
+    var btns = document.querySelectorAll('button,[role="button"]');
 
     // 1. Detect active approval / confirmation card (top priority)
-    approval = detectApprovalCard();
+    approval = detectApprovalCard(btns);
     if (approval) {
       needsYou = true;
     }
@@ -551,8 +571,6 @@
     if (officialStop && isVisible(officialStop) && !isDisabled(officialStop)) {
       running = true;
     }
-
-    var btns = document.querySelectorAll('button,[role="button"]');
     var btnStart = Math.max(0, btns.length - 80);
     for (var i = btns.length - 1; i >= btnStart; i--) {
       var b = btns[i];
@@ -642,6 +660,10 @@
       }
     }
 
+    lastRunning = running;
+    lastWaiting = waiting;
+    syncWebLock(running || waiting || sendIntentPending);
+    if (isTop) syncSettingsEntry();
     if (forcePost === true || sig !== lastStateSig) {
       lastStateSig = sig;
       post({
@@ -658,9 +680,69 @@
     }
   }
 
+  var RE_AG_SETTINGS_HINT = /(?:settings|preferences|theme|sign\s*out|account|help|设置|设定|設定|退出|账号|偏好)/i;
+  function isDarkUi() {
+    try {
+      var bg = getComputedStyle(document.body).backgroundColor || '';
+      var m = bg.match(/\d+/g);
+      if (m && m.length >= 3) {
+        return ((+m[0]) * 299 + (+m[1]) * 587 + (+m[2]) * 114) / 1000 < 140;
+      }
+    } catch (e) {}
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  }
+  function buildSettingsEntryNode() {
+    var dark = isDarkUi();
+    var isZh = /^zh/i.test(navigator.language || '');
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('data-gemorbit-settings-entry', '1');
+    btn.style.cssText = [
+      'display:flex', 'align-items:center', 'gap:8px', 'width:calc(100% - 16px)',
+      'margin:6px 8px', 'padding:9px 12px', 'border-radius:10px', 'cursor:pointer',
+      'font:500 13px/1.25 system-ui,-apple-system,sans-serif', 'text-align:left',
+      dark ? 'background:rgba(138,180,248,0.11);border:1px solid rgba(138,180,248,0.22);color:#8ab4f8;'
+           : 'background:rgba(26,115,232,0.08);border:1px solid rgba(26,115,232,0.18);color:#1a73e8;'
+    ].join(';');
+    var dot = document.createElement('span');
+    dot.style.cssText = 'width:6px;height:6px;border-radius:50%;flex:0 0 auto;background:' + (dark ? '#8ab4f8' : '#1a73e8') + ';opacity:0.85;';
+    var label = document.createElement('span');
+    label.textContent = isZh ? 'GemOrbit 快捷设置' : 'GemOrbit Settings';
+    btn.appendChild(dot);
+    btn.appendChild(label);
+    btn.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      post({ type: 'open_mini_menu', tab: 'antigravity' });
+    });
+    return btn;
+  }
+  function syncSettingsEntry() {
+    try {
+      if (!window.__gemOrbitSwitcherOff) {
+        var old = document.querySelectorAll('[data-gemorbit-settings-entry="1"]');
+        for (var r = 0; r < old.length; r++) old[r].remove();
+        return;
+      }
+      var panels = document.querySelectorAll('[role="menu"],[role="dialog"],nav,aside');
+      for (var i = 0; i < panels.length; i++) {
+        var p = panels[i];
+        if (!isVisible(p) || p.querySelector('[data-gemorbit-settings-entry="1"]')) continue;
+        var txt = norm(p.textContent);
+        if (txt && txt.length < 1200 && RE_AG_SETTINGS_HINT.test(txt)) {
+          p.appendChild(buildSettingsEntryNode());
+        }
+      }
+    } catch (e) {}
+  }
+  if (isTop) window.__gemOrbitSyncSettingsEntry = syncSettingsEntry;
+
   window.__gemOrbitInspect = function () { inspectAntigravity(true); };
 
   function emitFrameReset() {
+    lastRunning = false;
+    lastWaiting = false;
+    syncWebLock(false);
     lastStateSig = '';
     post({
       type: 'tab_state',
@@ -677,10 +759,11 @@
 
   function scheduleInspect() {
     if (scanTimer) return;
+    var delay = (document.hidden || window.__gemOrbitBg || lastRunning || lastWaiting || sendIntentPending) ? 550 : 900;
     scanTimer = setTimeout(function () {
       scanTimer = 0;
       inspectAntigravity(false);
-    }, 550);
+    }, delay);
   }
 
   // ---- Signal 3: 0ms Send / Approval-Continue Intent Capture
@@ -703,7 +786,10 @@
     var wrap = target.closest(
       '[data-testid="chat-composer-send-wrapper"],[data-testid="chat-composer-split-send"],'
       + '[data-testid="interaction-continue-button"],[data-testid="interaction-skip-button"],[data-testid="subagent-approve"],'
-      + 'button[aria-label*="Send" i],button[aria-label*="发送"],button[aria-label*="傳送"]'
+      + '[data-testid*="retry" i],[data-testid*="regenerate" i],'
+      + 'button[aria-label*="Send" i],button[aria-label*="发送"],button[aria-label*="傳送"],'
+      + 'button[aria-label*="Retry" i],button[aria-label*="重试"],button[aria-label*="重試"],'
+      + 'button[aria-label*="Regenerate" i],button[aria-label*="重新生成"]'
     );
     if (!wrap) return false;
     var btn = wrap.matches('button') ? wrap : wrap.querySelector('button');
@@ -777,7 +863,7 @@
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['aria-busy', 'aria-label', 'aria-disabled', 'disabled', 'data-status', 'class', 'style', 'hidden']
+        attributeFilter: ['aria-busy', 'aria-label', 'aria-disabled', 'disabled', 'data-status', 'class', 'hidden']
       });
     }
   }

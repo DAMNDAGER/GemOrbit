@@ -23,6 +23,7 @@
     <string name="notif_permission_denied">未授予通知權限，背景任務提醒已關閉</string>
     <string name="menu_bg_alerts_on">背景任務提醒：已開啟（按需）</string>
     <string name="menu_bg_alerts_off">背景任務提醒：已關閉</string>
+    <string name="menu_battery_unrestricted">省電策略：受限（點擊設為無限制）</string>
     <string name="menu_reclaim_ag">立即釋放 Antigravity 記憶體</string>
     <string name="menu_reload_current">重新整理目前頁面</string>
     <string name="toast_ag_reclaimed">已釋放 Antigravity，退回單核省記憶體模式</string>
@@ -33,4 +34,18 @@
     <string name="alert_gemini_needs_you_title">Gemini Agent 需要你的授權</string>
     <string name="alert_gemini_done_title">Gemini 回覆/任務已完成</string>
     <string name="alert_tap_to_open">點擊在 GemOrbit 中檢視</string>
+    <string name="shortcut_settings">快捷設定</string>
+    <string name="shortcut_settings_long">開啟 GemOrbit 快捷設定</string>
+    <string name="mini_menu_title">GemOrbit 快捷設定</string>
+    <string name="mini_menu_bg_alerts">背景任務通知</string>
+    <string name="mini_menu_sys_notif_settings">前往系統通知設定 ›</string>
+    <string name="mini_menu_battery">省電策略</string>
+    <string name="mini_menu_battery_ok">已設無限制 ✓</string>
+    <string name="mini_menu_battery_restricted">受限 · 去修改 ›</string>
+    <string name="mini_menu_default_tab">預設啟動頁</string>
+    <string name="mini_menu_switcher_toggle">懸浮球切換</string>
+    <string name="mini_menu_reclaim_short">釋放 AGY 記憶體</string>
+    <string name="switcher_off_dialog_title">已關閉懸浮球切換</string>
+    <string name="switcher_off_dialog_message">GemOrbit 快捷設定已優雅融入網頁的「設定」選單中（以淡藍色項目標出），隨時可點擊重新開啟；你也可以長按桌面 GemOrbit 圖示直接開啟設定。</string>
+    <string name="switcher_off_dialog_ok">知道了</string>
 </resources>

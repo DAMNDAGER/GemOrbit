@@ -24,4 +24,15 @@
             android:targetPackage="com.blaze.geminiftl.pro"
             android:targetClass="com.blaze.geminiftl.MainActivity" />
     </shortcut>
+    <shortcut
+        android:shortcutId="open_settings"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_settings"
+        android:shortcutLongLabel="@string/shortcut_settings_long">
+        <intent
+            android:action="com.blaze.geminiftl.pro.ACTION_OPEN_SETTINGS"
+            android:targetPackage="com.blaze.geminiftl.pro"
+            android:targetClass="com.blaze.geminiftl.MainActivity" />
+    </shortcut>
 </shortcuts>

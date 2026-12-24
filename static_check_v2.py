@@ -60,8 +60,8 @@ def main():
     # 1. Gradle identity & version
     gradle = read_text("app/build.gradle")
     check('applicationId "com.blaze.geminiftl.pro"' in gradle, "applicationId preserved as com.blaze.geminiftl.pro")
-    check("versionCode 20007" in gradle, "versionCode bumped to 20007")
-    check('versionName "2.0.7"' in gradle, 'versionName bumped to "2.0.7"')
+    check("versionCode 20008" in gradle, "versionCode bumped to 20008")
+    check('versionName "2.0.8"' in gradle, 'versionName bumped to "2.0.8"')
     check("signingConfigs.ci" in gradle, "fixed CI signingConfig preserved")
 
     # 2. Rebranding check

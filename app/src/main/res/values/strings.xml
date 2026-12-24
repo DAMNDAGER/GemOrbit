@@ -24,6 +24,7 @@
     <string name="notif_permission_denied">Notification permission denied; background alerts disabled</string>
     <string name="menu_bg_alerts_on">Background task alerts: ON</string>
     <string name="menu_bg_alerts_off">Background task alerts: OFF</string>
+    <string name="menu_battery_unrestricted">Battery: Restricted (set Unrestricted)</string>
     <string name="menu_reclaim_ag">Release Antigravity memory</string>
     <string name="menu_reload_current">Reload current page</string>
     <string name="toast_ag_reclaimed">Antigravity released (single-core mode)</string>
@@ -34,4 +35,18 @@
     <string name="alert_gemini_needs_you_title">Gemini Agent needs your approval</string>
     <string name="alert_gemini_done_title">Gemini response completed</string>
     <string name="alert_tap_to_open">Tap to open in GemOrbit</string>
+    <string name="shortcut_settings">Settings</string>
+    <string name="shortcut_settings_long">Open GemOrbit quick settings</string>
+    <string name="mini_menu_title">GemOrbit Quick Settings</string>
+    <string name="mini_menu_bg_alerts">Background task alerts</string>
+    <string name="mini_menu_sys_notif_settings">System notification settings ›</string>
+    <string name="mini_menu_battery">Battery policy</string>
+    <string name="mini_menu_battery_ok">Unrestricted ✓</string>
+    <string name="mini_menu_battery_restricted">Restricted · Fix ›</string>
+    <string name="mini_menu_default_tab">Default launch</string>
+    <string name="mini_menu_switcher_toggle">Floating switcher</string>
+    <string name="mini_menu_reclaim_short">Release AGY</string>
+    <string name="switcher_off_dialog_title">Floating Switcher Hidden</string>
+    <string name="switcher_off_dialog_message">GemOrbit settings have been subtly integrated into the webpage Settings menu (highlighted in soft light blue). You can also long-press the GemOrbit app icon on your home screen anytime to reopen settings.</string>
+    <string name="switcher_off_dialog_ok">Got it</string>
 </resources>

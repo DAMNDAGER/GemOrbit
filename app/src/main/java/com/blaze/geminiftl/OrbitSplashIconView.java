@@ -6,13 +6,12 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.util.AttributeSet;
-import android.util.TypedValue;
 import android.view.View;
 
 /**
  * Hero app-icon view displayed above "GemOrbit" on the launch splash screen.
- * Supports smoothly fading in the circular switcher pill backdrop while shrinking and flying
- * to the docked edge position of OrbitSwitcherView.
+ * Smoothly morphs from the full-color standard GemOrbit emblem into the target active tab's
+ * visual-focus state inside the circular switcher pill while gliding to the docked edge position.
  */
 public class OrbitSplashIconView extends View {
 
@@ -22,9 +21,11 @@ public class OrbitSplashIconView extends View {
     private final RectF pillRect = new RectF();
     private final RectF glyphRect = new RectF();
 
+    private final float density;
     private boolean darkTheme = false;
     private float pillBackdropProgress = 0f;
-    private int glyphMode = OrbitGlyphRenderer.MODE_FULL_COLOR;
+    private float targetFocusProgress = 0f; // 0f = Gemini, 1f = Antigravity
+    private float focusEmphasis = 0f;       // 0f = Full-color hero, 1f = Docked active-tab focus
 
     public OrbitSplashIconView(Context context) {
         this(context, null);
@@ -32,6 +33,7 @@ public class OrbitSplashIconView extends View {
 
     public OrbitSplashIconView(Context context, AttributeSet attrs) {
         super(context, attrs);
+        this.density = context.getResources().getDisplayMetrics().density;
         bgPaint.setStyle(Paint.Style.FILL);
         borderPaint.setStyle(Paint.Style.STROKE);
         borderPaint.setStrokeWidth(dp(1.8f));
@@ -47,25 +49,25 @@ public class OrbitSplashIconView extends View {
         invalidate();
     }
 
-    void setPillBackdropProgress(float progress) {
-        float clamped = Math.max(0f, Math.min(1f, progress));
-        if (this.pillBackdropProgress != clamped) {
-            this.pillBackdropProgress = clamped;
+    void setMorphState(float pillProgress, float targetFocus, float emphasis) {
+        float clampedPill = Math.max(0f, Math.min(1f, pillProgress));
+        float clampedFocus = Math.max(0f, Math.min(1f, targetFocus));
+        float clampedEmphasis = Math.max(0f, Math.min(1f, emphasis));
+        if (this.pillBackdropProgress != clampedPill
+                || this.targetFocusProgress != clampedFocus
+                || this.focusEmphasis != clampedEmphasis) {
+            this.pillBackdropProgress = clampedPill;
+            this.targetFocusProgress = clampedFocus;
+            this.focusEmphasis = clampedEmphasis;
             updateBackdropColors();
-            invalidate();
-        }
-    }
-
-    void setGlyphMode(int mode) {
-        if (this.glyphMode != mode) {
-            this.glyphMode = mode;
             invalidate();
         }
     }
 
     void resetForSplash() {
         pillBackdropProgress = 0f;
-        glyphMode = OrbitGlyphRenderer.MODE_FULL_COLOR;
+        targetFocusProgress = 0f;
+        focusEmphasis = 0f;
         setTranslationX(0f);
         setTranslationY(0f);
         setScaleX(1f);
@@ -104,15 +106,15 @@ public class OrbitSplashIconView extends View {
             canvas.drawRoundRect(pillRect, radius, radius, borderPaint);
         }
 
-        // Smoothly tighten inset from 8% (full splash hero) to 18% (exact OrbitSwitcherView inner glyph bounds)
-        float insetFrac = 0.08f + 0.10f * pillBackdropProgress;
+        // Smoothly tighten inset from 6% (full splash hero) to 16% (exact OrbitSwitcherView inner glyph bounds)
+        float insetFrac = 0.06f + 0.10f * pillBackdropProgress;
         float inset = size * insetFrac;
         glyphRect.set(left + inset, top + inset, left + size - inset, top + size - inset);
-        float strokePx = dp(1.35f) * pillScaleRatio;
-        renderer.draw(canvas, glyphRect, glyphMode, darkTheme, strokePx);
+        float strokePx = dp(1.15f) * pillScaleRatio;
+        renderer.draw(canvas, glyphRect, targetFocusProgress, focusEmphasis, darkTheme, strokePx);
     }
 
     private float dp(float v) {
-        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
+        return v * density;
     }
 }

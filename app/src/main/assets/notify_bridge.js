@@ -93,9 +93,26 @@
   var sendIntentPending = false;
   var sendBaselineCount = 0;
   var sendBaselineLen = 0;
+  var activeLockRelease = null;
+
+  // Hold a standard Web Lock only while a task is actively streaming so Chromium exempts the page from freezing
+  function syncWebLock(active) {
+    if (active) {
+      if (activeLockRelease || !navigator.locks || typeof navigator.locks.request !== 'function') return;
+      try {
+        navigator.locks.request('gemorbit-gemini-active', function () {
+          return new Promise(function (resolve) { activeLockRelease = resolve; });
+        }).catch(function () { activeLockRelease = null; });
+      } catch (e) {}
+    } else if (activeLockRelease) {
+      try { activeLockRelease(); } catch (e) {}
+      activeLockRelease = null;
+    }
+  }
 
   function isVisible(el) {
     if (!el || !el.isConnected) return false;
+    if (el.offsetParent === null && (!el.getClientRects || el.getClientRects().length === 0)) return false;
     var r = el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return false;
     var cs = getComputedStyle(el);
@@ -177,6 +194,8 @@
       }
     }
 
+    syncWebLock(running || sendIntentPending);
+    syncSettingsEntry();
     if (forcePost === true || running !== lastRunning || needsYou !== lastNeedsYou || (needsYou && snippet !== lastSnippet)) {
       lastRunning = running;
       lastNeedsYou = needsYou;
@@ -193,14 +212,74 @@
     }
   }
 
+  // Subtle light-blue GemOrbit settings entry embedded into native Gemini Settings menu when floating switcher is OFF
+  var RE_SETTINGS_MENU_HINT = /(?:settings|help|theme|saved\s+info|activity|extensions|public\s+links|设置|设定|設定|帮助|說明|主题|深色|活动记录|已保存的信息)/i;
+  function isDarkUi() {
+    try {
+      var bg = getComputedStyle(document.body).backgroundColor || '';
+      var m = bg.match(/\d+/g);
+      if (m && m.length >= 3) {
+        return ((+m[0]) * 299 + (+m[1]) * 587 + (+m[2]) * 114) / 1000 < 140;
+      }
+    } catch (e) {}
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  }
+  function buildSettingsEntryNode() {
+    var dark = isDarkUi();
+    var isZh = /^zh/i.test(navigator.language || '');
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('data-gemorbit-settings-entry', '1');
+    btn.style.cssText = [
+      'display:flex', 'align-items:center', 'gap:8px', 'width:calc(100% - 16px)',
+      'margin:6px 8px', 'padding:9px 12px', 'border-radius:10px', 'cursor:pointer',
+      'font:500 13px/1.25 system-ui,-apple-system,sans-serif', 'text-align:left',
+      'transition:opacity .15s ease',
+      dark ? 'background:rgba(138,180,248,0.11);border:1px solid rgba(138,180,248,0.22);color:#8ab4f8;'
+           : 'background:rgba(26,115,232,0.08);border:1px solid rgba(26,115,232,0.18);color:#1a73e8;'
+    ].join(';');
+    var dot = document.createElement('span');
+    dot.style.cssText = 'width:6px;height:6px;border-radius:50%;flex:0 0 auto;background:' + (dark ? '#8ab4f8' : '#1a73e8') + ';opacity:0.85;';
+    var label = document.createElement('span');
+    label.textContent = isZh ? 'GemOrbit 快捷设置' : 'GemOrbit Settings';
+    btn.appendChild(dot);
+    btn.appendChild(label);
+    btn.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      post({ type: 'open_mini_menu', tab: 'gemini' });
+    });
+    return btn;
+  }
+  function syncSettingsEntry() {
+    try {
+      if (!window.__gemOrbitSwitcherOff) {
+        var old = document.querySelectorAll('[data-gemorbit-settings-entry="1"]');
+        for (var r = 0; r < old.length; r++) old[r].remove();
+        return;
+      }
+      var panels = document.querySelectorAll('.mat-mdc-menu-content,[role="menu"],bard-sidenav .settings-and-help-container,mat-drawer .mat-drawer-inner-container');
+      for (var i = 0; i < panels.length; i++) {
+        var p = panels[i];
+        if (!isVisible(p) || p.querySelector('[data-gemorbit-settings-entry="1"]')) continue;
+        var txt = norm(p.textContent);
+        if (txt && RE_SETTINGS_MENU_HINT.test(txt)) {
+          p.appendChild(buildSettingsEntryNode());
+        }
+      }
+    } catch (e) {}
+  }
+  window.__gemOrbitSyncSettingsEntry = syncSettingsEntry;
+
   window.__gemOrbitInspect = function () { inspectGemini(true); };
 
   function scheduleInspect() {
     if (scanTimer) return;
+    var delay = (isBackgrounded() || lastRunning || sendIntentPending) ? 550 : 900;
     scanTimer = setTimeout(function () {
       scanTimer = 0;
       inspectGemini(false);
-    }, 550);
+    }, delay);
   }
 
   // ---- 0ms Send-Intent Capture (prevents race when swiping home right after tapping Send)
@@ -223,7 +302,12 @@
   function isGeminiSendControl(target) {
     if (!target || !target.closest) return false;
     var btn = target.closest(
-      'button.send-button,[data-test-id="send-button"],button[aria-label*="Send" i],button[aria-label*="发送"],button[aria-label*="傳送"],button[aria-label*="Submit" i],button[aria-label*="提交"]'
+      'button.send-button,[data-test-id="send-button"],[data-test-id*="regenerate" i],' +
+      'button[aria-label*="Send" i],button[aria-label*="发送"],button[aria-label*="傳送"],' +
+      'button[aria-label*="Submit" i],button[aria-label*="提交"],' +
+      'button[aria-label*="Regenerate" i],button[aria-label*="重新生成"],' +
+      'button[aria-label*="Retry" i],button[aria-label*="重试"],button[aria-label*="重試"],' +
+      'button[aria-label*="Update" i]'
     );
     if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
     return isVisible(btn);
@@ -240,6 +324,8 @@
   function start() {
     inspectGemini(false);
     document.addEventListener('visibilitychange', function () { inspectGemini(false); });
+    window.addEventListener('pagehide', function () { syncWebLock(false); });
+    window.addEventListener('beforeunload', function () { syncWebLock(false); });
     document.addEventListener('pointerdown', function (e) {
       if (e && e.isTrusted && isGeminiSendControl(e.target)) emitSendIntent();
     }, true);
@@ -258,7 +344,7 @@
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['aria-label', 'disabled', 'class', 'aria-busy', 'style', 'hidden']
+        attributeFilter: ['aria-label', 'disabled', 'class', 'aria-busy', 'hidden']
       });
     }
   }

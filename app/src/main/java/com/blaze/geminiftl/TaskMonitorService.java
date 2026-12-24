@@ -47,12 +47,22 @@ public class TaskMonitorService extends Service {
     private static WeakReference<TaskMonitorService> instanceRef = new WeakReference<>(null);
 
     private static final long WAKE_LOCK_TIMEOUT_MS = 15L * 60L * 1000L;
+    private static final long MAX_WAKE_LOCK_SESSION_MS = 60L * 60L * 1000L;
+    private static final long VPN_LOST_DEBOUNCE_MS = 3_000L;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback vpnCallback;
     private PowerManager.WakeLock wakeLock;
+    private long sessionStartMs = 0L;
     private int instanceEpoch = 0;
     private boolean foregroundAttached = false;
+    private final Runnable vpnLostCheckRunnable = () -> {
+        if (!running) return;
+        if (!hasActiveVpn(TaskMonitorService.this)) {
+            Log.i(TAG, "[vpnCallback] VPN still disconnected after 3s debounce; stopping monitor");
+            stopCleanly(false);
+        }
+    };
 
     static void setCallback(Callback cb) {
         callbackRef = new WeakReference<>(cb);
@@ -194,6 +204,18 @@ public class TaskMonitorService extends Service {
     }
 
     /**
+     * Extends the bounded PARTIAL_WAKE_LOCK lease during genuine long-running background tasks
+     * (capped at MAX_WAKE_LOCK_SESSION_MS total per background session).
+     */
+    static void renewWakeLockIfRunning() {
+        final TaskMonitorService svc;
+        synchronized (STATE_LOCK) { if (!running || !desiredRunning) return; svc = instanceRef.get(); }
+        if (svc != null) {
+            svc.mainHandler.post(svc::renewWakeLockInternal);
+        }
+    }
+
+    /**
      * Synchronously invalidates the active sessionEpoch and detaches the foreground notification
      * before stopping the service, eliminating any async race with completion notifications.
      */
@@ -210,6 +232,7 @@ public class TaskMonitorService extends Service {
             instanceRef.clear();
         }
         if (svc != null) {
+            svc.mainHandler.removeCallbacks(svc.vpnLostCheckRunnable);
             svc.releaseWakeLock();
             svc.unregisterVpnMonitor();
             svc.detachForegroundIfAttached();
@@ -331,6 +354,7 @@ public class TaskMonitorService extends Service {
             instanceRef = new WeakReference<>(this);
             running = true;
         }
+        sessionStartMs = android.os.SystemClock.elapsedRealtime();
         acquireWakeLock();
         registerVpnMonitor();
         return START_NOT_STICKY;
@@ -348,13 +372,15 @@ public class TaskMonitorService extends Service {
                     .build();
             vpnCallback = new ConnectivityManager.NetworkCallback() {
                 @Override
+                public void onAvailable(Network network) {
+                    mainHandler.removeCallbacks(vpnLostCheckRunnable);
+                }
+
+                @Override
                 public void onLost(Network network) {
-                    mainHandler.post(() -> {
-                        if (!hasActiveVpn(TaskMonitorService.this)) {
-                            Log.i(TAG, "[vpnCallback] VPN disconnected in background; stopping monitor");
-                            stopCleanly(false);
-                        }
-                    });
+                    // 3s debounce absorbs brief TUN reloads during proxy node switches without losing active tasks
+                    mainHandler.removeCallbacks(vpnLostCheckRunnable);
+                    mainHandler.postDelayed(vpnLostCheckRunnable, VPN_LOST_DEBOUNCE_MS);
                 }
             };
             connectivityManager.registerNetworkCallback(req, vpnCallback);
@@ -372,11 +398,26 @@ public class TaskMonitorService extends Service {
                     wakeLock.setReferenceCounted(false);
                 }
             }
-            if (wakeLock != null && !wakeLock.isHeld()) {
+            if (wakeLock != null) {
                 wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
             }
         } catch (Exception e) {
             Log.w(TAG, "[acquireWakeLock]", e);
+        }
+    }
+
+    private void renewWakeLockInternal() {
+        if (!running || !desiredRunning) return;
+        long elapsed = android.os.SystemClock.elapsedRealtime() - sessionStartMs;
+        if (elapsed >= MAX_WAKE_LOCK_SESSION_MS) return;
+        long remaining = Math.min(WAKE_LOCK_TIMEOUT_MS, MAX_WAKE_LOCK_SESSION_MS - elapsed);
+        if (remaining <= 0L) return;
+        try {
+            if (wakeLock != null) {
+                wakeLock.acquire(remaining);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "[renewWakeLock]", e);
         }
     }
 
@@ -390,6 +431,7 @@ public class TaskMonitorService extends Service {
     }
 
     private void unregisterVpnMonitor() {
+        mainHandler.removeCallbacks(vpnLostCheckRunnable);
         if (connectivityManager != null && vpnCallback != null) {
             try {
                 connectivityManager.unregisterNetworkCallback(vpnCallback);
