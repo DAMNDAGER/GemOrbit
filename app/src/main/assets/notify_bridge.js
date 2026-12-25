@@ -212,8 +212,24 @@
     }
   }
 
-  // Subtle light-blue GemOrbit settings entry embedded into native Gemini Settings menu when floating switcher is OFF
-  var RE_SETTINGS_MENU_HINT = /(?:settings|help|theme|saved\s+info|activity|extensions|public\s+links|设置|设定|設定|帮助|說明|主题|深色|活动记录|已保存的信息)/i;
+  // Subtle light-blue GemOrbit settings entry embedded into native Gemini Settings menu when floating switcher is OFF (ZH + EN only)
+  var SETTINGS_MENU_HINTS = [
+    /(?:^|\b)(?:theme|dark\s+theme|appearance)(?:\b|$)|主题|主題|深色/i,
+    /(?:^|\b)(?:saved\s+info|personalization|instructions)(?:\b|$)|已保存的信息|已儲存的資訊|个性化|個人化/i,
+    /(?:^|\b)(?:activity|gemini\s+apps\s+activity)(?:\b|$)|活动记录|活動記錄/i,
+    /(?:^|\b)(?:extensions|apps)(?:\b|$)|扩展程序|擴充功能|应用/i,
+    /(?:^|\b)(?:public\s+links|shared\s+links)(?:\b|$)|公开链接|公開連結/i,
+    /(?:^|\b)(?:help|feedback|updates)(?:\b|$)|帮助|說明|反馈|意見回饋/i,
+    /(?:^|\b)settings(?:\b|$)|设置|设定|設定/i
+  ];
+  function isSettingsMenuText(mt) {
+    if (!mt || mt.length > 1400) return false;
+    var hits = 0;
+    for (var i = 0; i < SETTINGS_MENU_HINTS.length; i++) {
+      if (SETTINGS_MENU_HINTS[i].test(mt) && ++hits >= 2) return true;
+    }
+    return false;
+  }
   function isDarkUi() {
     try {
       var bg = getComputedStyle(document.body).backgroundColor || '';
@@ -268,7 +284,7 @@
       var m = menus[i];
       if (!isVisible(m)) continue;
       var mt = norm(m.textContent);
-      if (mt && RE_SETTINGS_MENU_HINT.test(mt)) return m;
+      if (isSettingsMenuText(mt)) return m;
     }
     // 2. Fallback to side-drawer Settings & Help container only when no popup menu is open
     var sidebars = document.querySelectorAll('bard-sidenav .settings-and-help-container');
@@ -328,7 +344,7 @@
 
   function scheduleInspect() {
     if (scanTimer) return;
-    var delay = (isBackgrounded() || lastRunning || sendIntentPending) ? 550 : 900;
+    var delay = (isBackgrounded() || lastRunning || lastNeedsYou || sendIntentPending) ? 550 : (window.__gemOrbitSwitcherOff ? 700 : 1800);
     scanTimer = setTimeout(function () {
       scanTimer = 0;
       inspectGemini(false);

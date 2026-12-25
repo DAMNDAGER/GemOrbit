@@ -135,6 +135,7 @@ public class OrbitSwitcherView extends View {
         if (!enabled) {
             setAlpha(0f);
             setVisibility(GONE);
+            updateGestureExclusion();
         } else if (!splashControlled && !tempHidden) {
             setVisibility(VISIBLE);
             tucked = false;
@@ -294,8 +295,10 @@ public class OrbitSwitcherView extends View {
         if (hidden) {
             setAlpha(0f);
             setVisibility(INVISIBLE);
+            updateGestureExclusion();
         } else {
             setVisibility(VISIBLE);
+            updateGestureExclusion();
             animate().alpha(tucked ? 0.42f : 0.96f).setDuration(160).start();
         }
     }
@@ -304,6 +307,20 @@ public class OrbitSwitcherView extends View {
         if (!switcherEnabled || splashControlled) return;
         setTucked(false, true);
         scheduleTuck();
+    }
+
+    void reclampToBounds() {
+        post(() -> {
+            View parent = getParentView();
+            if (parent == null || parent.getHeight() <= 0 || parent.getWidth() <= 0) return;
+            setTranslationY(clampedY(parentContentHeight(parent) * yFraction));
+            if (splashControlled || !switcherEnabled) {
+                setTranslationX(dockedTranslationX(false));
+            } else {
+                setTranslationX(dockedTranslationX(tucked));
+                updateGestureExclusion();
+            }
+        });
     }
 
     private void scheduleTuck() {
@@ -392,6 +409,10 @@ public class OrbitSwitcherView extends View {
 
     private void updateGestureExclusion() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
+        if (!switcherEnabled || tempHidden || splashControlled || getVisibility() != VISIBLE) {
+            ViewCompat.setSystemGestureExclusionRects(this, Collections.emptyList());
+            return;
+        }
         int w = getWidth();
         int h = getHeight();
         if (w <= 0 || h <= 0) return;

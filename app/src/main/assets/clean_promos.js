@@ -18,30 +18,22 @@
     'download-app-banner,',
     'open-in-app-banner,',
     'mobile-app-upsell-banner,',
-    '[data-test-id="app-download-button"],',
-    '[data-test-id="download-app-button"],',
-    '[data-test-id="get-app-button"],',
-    '[data-test-id="app-download-banner"],',
-    '[data-test-id="mobile-app-download-banner"],',
-    '[data-test-id="open-in-app-banner"],',
-    '[data-test-id="mobile-app-upsell-banner"]{display:none!important}',
+    '[data-test-id*="app-download" i],',
+    '[data-test-id*="download-app" i],',
+    '[data-test-id*="get-app" i],',
+    '[data-test-id*="open-in-app" i],',
+    '[data-test-id*="mobile-app-upsell" i]{display:none!important}',
     'html[data-glp-selectable-page="1"] main,html[data-glp-selectable-page="1"] main p,html[data-glp-selectable-page="1"] main li,html[data-glp-selectable-page="1"] main span,html[data-glp-selectable-page="1"] main div,',
     '[role="dialog"] p,[role="dialog"] li,[role="dialog"] span,[role="dialog"] div,[aria-modal="true"] p,[aria-modal="true"] li,[aria-modal="true"] span,[aria-modal="true"] div{user-select:text!important;-webkit-user-select:text!important;-webkit-touch-callout:default!important}',
     'html[data-glp-selectable-page="1"] button,html[data-glp-selectable-page="1"] [role="button"],html[data-glp-selectable-page="1"] mat-icon,html[data-glp-selectable-page="1"] svg,html[data-glp-selectable-page="1"] [role="switch"],html[data-glp-selectable-page="1"] [role="checkbox"],',
     '[role="dialog"] button,[role="dialog"] [role="button"],[role="dialog"] mat-icon,[role="dialog"] svg,[aria-modal="true"] button,[aria-modal="true"] [role="button"],[aria-modal="true"] mat-icon,[aria-modal="true"] svg{user-select:none!important;-webkit-user-select:none!important}'
   ].join('\n');
 
-  var lastPath = '';
-  var promoScanUntilTs = Date.now() + 12000;
   function syncSelectablePageAttr() {
     try {
       var root = document.documentElement;
       if (!root) return;
       var p = location.pathname || '';
-      if (p !== lastPath) {
-        lastPath = p;
-        promoScanUntilTs = Math.max(promoScanUntilTs, Date.now() + 5000);
-      }
       var isMemPage = /(?:saved-info|personalization|memor|mystuff|settings)/i.test(p);
       if (isMemPage) root.setAttribute('data-glp-selectable-page', '1');
       else root.removeAttribute('data-glp-selectable-page');
@@ -68,7 +60,7 @@
   syncSelectablePageAttr();
 
   // ---- Lightweight promo cleaner (WeakSet-cached: each element checked once, zero scroll reflow jank)
-  var RE_APP_BTN = /^(?:(?:download|get|install|try)\s+(?:the\s+)?(?:gemini\s+)?app|open\s+in\s+(?:the\s+)?(?:gemini\s+)?app|(?:下载|获取|安装|试用)\s*(?:gemini\s*)?(?:应用|app|客户端)|在\s*(?:gemini\s*)?(?:应用|app)中打开|(?:下載|取得|安裝|試用)\s*(?:gemini\s*)?(?:應用程式|app)|在\s*(?:gemini\s*)?(?:應用程式|app)中開啟)$/i;
+  var RE_APP_BTN = /(?:^|\s)(?:(?:download|get|install|try)\s+(?:the\s+)?(?:gemini\s+)?app|open\s+in\s+(?:the\s+)?(?:gemini\s+)?app|(?:下载|获取|安装|试用)\s*(?:gemini\s*)?(?:应用|app|客户端)|在\s*(?:gemini\s*)?(?:应用|app)中打开|(?:下載|取得|安裝|試用)\s*(?:gemini\s*)?(?:應用程式|app)|在\s*(?:gemini\s*)?(?:應用程式|app)中開啟)(?:\s|$)/i;
   var RE_GENERIC_CTA = /^(?:open|get|install|download|try|打开|下载|安装|获取|立即下载|去打开|開啟|下載|安裝|取得)$/i;
   var RE_PROMO_COPY = /(?:(?:get|download|install|try|open|use)\s+(?:the\s+)?gemini\s+app|open\s+in\s+(?:the\s+)?app|better\s+in\s+the\s+app|(?:下载|获取|安装|使用|打开|体验).{0,14}(?:gemini.{0,6})?(?:应用|app|客户端)|(?:下載|取得|安裝|使用|開啟).{0,14}(?:gemini.{0,6})?(?:應用程式|app))/i;
   var RE_APP_HREF = /(?:play\.google\.com\/store\/apps\/details\?id=com\.google\.android\.apps\.bard|gemini\.google\.com\/app\/download|g\.co\/gemini\/app|goo\.gle\/gemini)/i;
@@ -177,11 +169,20 @@
     lastScrollTs = Date.now();
   }
 
+  function isStreamingActive() {
+    var stops = document.querySelectorAll('button.send-button.stop,.stop-icon,button[aria-label*="Stop" i],button[aria-label*="停止"]');
+    for (var i = 0; i < stops.length; i++) {
+      if (isVisible(stops[i]) && !stops[i].disabled) return true;
+    }
+    return false;
+  }
+
   function scan() {
     syncSelectablePageAttr();
     var now = Date.now();
     if (!document.body || document.hidden || (now - lastScrollTs) < 350) return;
-    if (now > promoScanUntilTs) return;
+    // Skip full-DOM promo sweep while a response is actively streaming to keep token rendering jank-free
+    if (isStreamingActive()) return;
     var nodes = document.querySelectorAll('a,button,[role="button"]');
     var vh = window.innerHeight || 640;
     for (var i = 0; i < nodes.length; i++) {
@@ -201,8 +202,8 @@
 
       var isDirectAppCta =
         (href && RE_APP_HREF.test(href)) ||
-        (text.length > 0 && text.length <= 32 && RE_APP_BTN.test(text)) ||
-        (label.length > 0 && label.length <= 48 && RE_APP_BTN.test(label));
+        (text.length > 0 && text.length <= 48 && RE_APP_BTN.test(text)) ||
+        (label.length > 0 && label.length <= 64 && RE_APP_BTN.test(label));
 
       if (isDirectAppCta) {
         if (!tryHideEnclosingBanner(el, false)) {
@@ -486,7 +487,7 @@
     if (!isNarrowScreen()) return;
     var target = e.target;
     if (!target || !target.closest) return;
-    if (target.closest('input,textarea,[contenteditable="true"],[role="searchbox"]')) return;
+    if (target.closest('input,textarea,[contenteditable="true"],[role="searchbox"],rich-textarea,input-area-v2')) return;
 
     var sidebar = findOpenSidebar();
     var menus = findOpenFloatingMenus();
@@ -667,7 +668,7 @@
     if (ptrRefreshing || !e.touches || e.touches.length !== 1) return;
     var target = e.target;
     if (!target || !target.closest) return;
-    if (target.closest('input,textarea,[contenteditable="true"],[role="searchbox"]')) return;
+    if (target.closest('input,textarea,[contenteditable="true"],[role="searchbox"],rich-textarea,input-area-v2')) return;
     var sidebar = findOpenSidebar();
     if (!sidebar || !sidebar.contains(target)) return;
     if (!areSidebarScrollersAtTop(target, sidebar)) return;
@@ -846,7 +847,7 @@
     quotePill = document.createElement('button');
     quotePill.id = 'glp-quote-pill';
     quotePill.type = 'button';
-    quotePill.textContent = '\u21B3 \u5F15\u7528';
+    quotePill.textContent = /^zh/i.test(navigator.language || '') ? '\u21B3 \u5F15\u7528' : '\u21B3 Quote';
     quotePill.style.cssText = [
       'position:fixed',
       'left:0',
@@ -884,15 +885,20 @@
     return quotePill;
   }
 
+  function isEditingInput() {
+    var ae = document.activeElement;
+    return !!(ae && ae.closest && ae.closest('rich-textarea,input-area-v2,.ql-editor,textarea,input,[contenteditable="true"]'));
+  }
+
   function scheduleQuotePill() {
     clearTimeout(quotePillTimer);
-    if (touchActive || !isChatRoute()) {
+    if (touchActive || !isChatRoute() || isEditingInput()) {
       if (quotePill) quotePill.style.display = 'none';
       return;
     }
     quotePillTimer = setTimeout(function () {
       quotePillTimer = 0;
-      if (touchActive || document.hidden || !isChatRoute()) return;
+      if (touchActive || document.hidden || !isChatRoute() || isEditingInput()) return;
       var sel = window.getSelection();
       if (!sel || sel.isCollapsed || !sel.rangeCount) {
         hideQuotePill();

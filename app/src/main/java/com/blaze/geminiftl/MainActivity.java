@@ -208,6 +208,9 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private int appMode = MODE_DUAL;
     private boolean switcherEnabled = true;
     private android.widget.PopupWindow activeMiniMenu = null;
+    private AlertDialog activeDialog = null;
+    private static final long TOUCH_BAR_SAMPLE_COOLDOWN_MS = 1200L;
+    private long lastTouchBarSampleMs = 0L;
     private boolean backgroundMonitorArmed = false;
     private boolean agBgGraceActive = false;
     private long geminiSendPendingUntilMs = 0L;
@@ -484,21 +487,6 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             }
             return WindowInsetsCompat.CONSUMED;
         });
-        ViewCompat.setWindowInsetsAnimationCallback(rootContainer,
-                new androidx.core.view.WindowInsetsAnimationCompat.Callback(
-                        androidx.core.view.WindowInsetsAnimationCompat.Callback.DISPATCH_MODE_STOP) {
-                    @Override
-                    public WindowInsetsCompat onProgress(WindowInsetsCompat insets,
-                            java.util.List<androidx.core.view.WindowInsetsAnimationCompat> runningAnimations) {
-                        androidx.core.graphics.Insets sys = insets.getInsets(WindowInsetsCompat.Type.systemBars());
-                        androidx.core.graphics.Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
-                        int bottomInset = Math.max(sys.bottom, ime.bottom);
-                        if (rootContainer != null && rootContainer.getPaddingBottom() != bottomInset) {
-                            rootContainer.setPadding(sys.left, sys.top, sys.right, bottomInset);
-                        }
-                        return insets;
-                    }
-                });
 
         // Android 13+ / 15 predictive back gesture support (HyperOS 2 edge-swipe back)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -523,6 +511,9 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             hideStatusOverlay();
             showSplash();
             switchToTab(TAB_ANTIGRAVITY, false);
+            if (appMode == MODE_AGY_ONLY) {
+                reclaimGeminiWebView();
+            }
         } else {
             startInitialLoad();
             handleRouteIntent(getIntent(), false);
@@ -798,8 +789,9 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 Log.w(TAG, "[onRenderProcessGone] tab=" + tab + " didCrash=" + (detail != null && detail.didCrash()));
                 if (view == antigravityWebView) {
+                    boolean wasActiveAg = (activeTab == TAB_ANTIGRAVITY);
                     reclaimAntigravityWebView(false);
-                    if (appMode != MODE_GEMINI_ONLY && activeTab == TAB_ANTIGRAVITY && isForeground) {
+                    if (appMode != MODE_GEMINI_ONLY && wasActiveAg && isForeground) {
                         switchToTab(TAB_ANTIGRAVITY, false);
                     }
                     return true;
@@ -1113,7 +1105,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             }
         } catch (Exception ignored) {
         }
-        if (activeTab == TAB_ANTIGRAVITY) {
+        if (activeTab == TAB_ANTIGRAVITY && appMode != MODE_AGY_ONLY) {
             activeTab = TAB_GEMINI;
             if (chatWebView != null) {
                 chatWebView.animate().cancel();
@@ -1389,22 +1381,39 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             switchToTab(TAB_GEMINI, false);
             reclaimAntigravityWebView(false);
             syncAllSwitcherFlags();
-            new AlertDialog.Builder(this)
-                    .setTitle(R.string.mode_gemini_only_dialog_title)
-                    .setMessage(R.string.mode_gemini_only_dialog_message)
-                    .setPositiveButton(R.string.switcher_off_dialog_ok, null)
-                    .show();
+            showModeInfoDialog(R.string.mode_gemini_only_dialog_title, R.string.mode_gemini_only_dialog_message);
         } else if (mode == MODE_AGY_ONLY) {
             switchToTab(TAB_ANTIGRAVITY, false);
             reclaimGeminiWebView();
             syncAllSwitcherFlags();
-            new AlertDialog.Builder(this)
-                    .setTitle(R.string.mode_agy_only_dialog_title)
-                    .setMessage(R.string.mode_agy_only_dialog_message)
-                    .setPositiveButton(R.string.switcher_off_dialog_ok, null)
-                    .show();
+            showModeInfoDialog(R.string.mode_agy_only_dialog_title, R.string.mode_agy_only_dialog_message);
         } else {
             syncAllSwitcherFlags();
+        }
+    }
+
+    private void showModeInfoDialog(int titleRes, int messageRes) {
+        dismissActiveDialog();
+        if (isFinishing() || isDestroyed()) return;
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle(titleRes)
+                .setMessage(messageRes)
+                .setPositiveButton(R.string.switcher_off_dialog_ok, null)
+                .create();
+        dlg.setOnDismissListener(d -> {
+            if (activeDialog == d) activeDialog = null;
+        });
+        activeDialog = dlg;
+        dlg.show();
+    }
+
+    private void dismissActiveDialog() {
+        if (activeDialog != null) {
+            try {
+                if (activeDialog.isShowing()) activeDialog.dismiss();
+            } catch (Exception ignored) {
+            }
+            activeDialog = null;
         }
     }
 
@@ -1873,6 +1882,9 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             splashTextGroup.setAlpha(1f);
             splashTextGroup.setTranslationY(0f);
         }
+        if (splashHint != null) {
+            splashHint.setVisibility(switcherEnabled ? View.VISIBLE : View.GONE);
+        }
         if (splashPromptBar != null) splashPromptBar.setAlpha(1f);
         if (splashHeroIcon != null) {
             splashHeroIcon.resetForSplash();
@@ -2323,7 +2335,31 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     }
 
     @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (activeMiniMenu != null) {
+            try {
+                if (activeMiniMenu.isShowing()) activeMiniMenu.dismiss();
+            } catch (Exception ignored) {
+            }
+            activeMiniMenu = null;
+        }
+        if (orbitSwitcher != null) {
+            orbitSwitcher.reclampToBounds();
+        }
+        lastStatusColor = 0;
+        lastNavColor = 0;
+        lastLight = -1;
+        int targetColor = pageColor != 0 ? pageColor : savedBarColor();
+        applySystemBars(targetColor, navFor(targetColor));
+        applyOverlayTheme(targetColor);
+        if (orbitSwitcher != null) orbitSwitcher.applyTheme(targetColor);
+        scheduleBarSample();
+    }
+
+    @Override
     protected void onDestroy() {
+        dismissActiveDialog();
         if (activeMiniMenu != null) {
             try {
                 if (activeMiniMenu.isShowing()) activeMiniMenu.dismiss();
@@ -2603,14 +2639,22 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         });
     }
 
+    private BarsBackground barsBackground = null;
+
     private final class BarsBackground extends android.graphics.drawable.Drawable {
-        private final int top;
-        private final int bottom;
+        private int top;
+        private int bottom;
         private final android.graphics.Paint paint = new android.graphics.Paint();
 
         BarsBackground(int top, int bottom) {
             this.top = top;
             this.bottom = bottom;
+        }
+
+        void setColors(int top, int bottom) {
+            this.top = top;
+            this.bottom = bottom;
+            invalidateSelf();
         }
 
         @Override
@@ -2648,7 +2692,12 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         lastLight = light;
         Window window = getWindow();
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        window.setBackgroundDrawable(new BarsBackground(status, nav));
+        if (barsBackground == null) {
+            barsBackground = new BarsBackground(status, nav);
+            window.setBackgroundDrawable(barsBackground);
+        } else {
+            barsBackground.setColors(status, nav);
+        }
         window.setStatusBarColor(status);
         window.setNavigationBarColor(nav);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.setNavigationBarContrastEnforced(false);
@@ -2679,8 +2728,12 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
         int action = ev.getActionMasked();
         if (!imeVisible && (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL)) {
-            barHandler.removeCallbacks(barStartDebounce);
-            barHandler.postDelayed(barStartDebounce, 280);
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now - lastTouchBarSampleMs >= TOUCH_BAR_SAMPLE_COOLDOWN_MS) {
+                lastTouchBarSampleMs = now;
+                barHandler.removeCallbacks(barStartDebounce);
+                barHandler.postDelayed(barStartDebounce, 320);
+            }
         }
         return super.dispatchTouchEvent(ev);
     }
@@ -2691,7 +2744,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         if (statusOverlay != null && statusOverlay.getVisibility() == View.VISIBLE) {
             if (hasLoadedOnce && !mainFrameError) {
                 hideStatusOverlay();
-            } else if (activeTab == TAB_ANTIGRAVITY) {
+            } else if (activeTab == TAB_ANTIGRAVITY && appMode != MODE_AGY_ONLY) {
                 hideStatusOverlay();
                 switchToTab(TAB_GEMINI);
             } else {
@@ -2703,6 +2756,14 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             if (antigravityWebView != null && antigravityWebView.canGoBack()
                     && !"about:blank".equals(antigravityWebView.getUrl())) {
                 antigravityWebView.goBack();
+            } else if (appMode == MODE_AGY_ONLY) {
+                if (hasLoadedOnce) {
+                    leavingToBackground = true;
+                    armBackgroundMonitorIfNeeded();
+                    moveTaskToBack(true);
+                } else {
+                    finish();
+                }
             } else {
                 switchToTab(TAB_GEMINI);
             }
@@ -2780,7 +2841,8 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private void onFrameMessage(WebView view, String data, Uri sourceOrigin, androidx.webkit.JavaScriptReplyProxy replyProxy) {
         if (data == null || view == null) return;
         String page = view.getUrl();
-        if (page == null || (!page.startsWith(GEMINI_ORIGIN + "/") && !page.startsWith(ANTIGRAVITY_ORIGIN + "/"))) return;
+        if (page == null || (!page.equals(GEMINI_ORIGIN) && !page.startsWith(GEMINI_ORIGIN + "/")
+                && !page.equals(ANTIGRAVITY_ORIGIN) && !page.startsWith(ANTIGRAVITY_ORIGIN + "/"))) return;
         if (data.startsWith("{\"hello\"")) {
             frameProxies.put(originKey(String.valueOf(sourceOrigin)), replyProxy);
             return;
@@ -2825,7 +2887,12 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                 String data = blob.getString("data");
                 byte[] bytes = Base64.decode(data.substring(data.indexOf(',') + 1), Base64.DEFAULT);
                 String type = blob.optString("type");
-                if (type.isEmpty() && data.startsWith("data:")) type = data.substring(5, Math.max(5, data.indexOf(';')));
+                if (type.isEmpty() && data.startsWith("data:")) {
+                    int comma = data.indexOf(',');
+                    int semi = data.indexOf(';');
+                    int end = (semi >= 5 && (comma < 0 || semi < comma)) ? semi : comma;
+                    if (end > 5) type = data.substring(5, end);
+                }
                 saveDownload(bytes, blob.optString("name"), type);
             } catch (Exception e) {
                 downloadFailed(e);

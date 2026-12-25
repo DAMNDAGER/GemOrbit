@@ -680,7 +680,22 @@
     }
   }
 
-  var RE_AG_SETTINGS_HINT = /(?:settings|preferences|theme|sign\s*out|account|help|设置|设定|設定|退出|账号|偏好)/i;
+  // ZH + EN Antigravity Settings/Account menu heuristics (require >=2 distinct hints to avoid non-settings popups)
+  var AG_SETTINGS_HINTS = [
+    /(?:^|\b)(?:settings|preferences)(?:\b|$)|设置|设定|設定|偏好/i,
+    /(?:^|\b)(?:theme|appearance|dark|light)(?:\b|$)|主题|主題|外观|外觀|深色/i,
+    /(?:^|\b)(?:sign\s*out|log\s*out|account|profile)(?:\b|$)|退出|登出|账号|帳號|帳戶/i,
+    /(?:^|\b)(?:help|about|feedback|shortcuts|docs)(?:\b|$)|帮助|說明|关于|關於|反馈|快捷键/i,
+    /(?:^|\b)(?:remote\s+control|devices|connections|notifications)(?:\b|$)|远程控制|遠端控制|设备|裝置|通知/i
+  ];
+  function isAgSettingsText(txt) {
+    if (!txt || txt.length >= 1600) return false;
+    var hits = 0;
+    for (var i = 0; i < AG_SETTINGS_HINTS.length; i++) {
+      if (AG_SETTINGS_HINTS[i].test(txt) && ++hits >= 2) return true;
+    }
+    return false;
+  }
   function isDarkUi() {
     try {
       var bg = getComputedStyle(document.body).backgroundColor || '';
@@ -729,8 +744,9 @@
     for (var i = 0; i < list.length; i++) {
       var p = list[i];
       if (!isVisible(p)) continue;
+      if (p.querySelector && p.querySelector('textarea,[contenteditable="true"]')) continue;
       var txt = norm(p.textContent);
-      if (txt && txt.length < 1600 && RE_AG_SETTINGS_HINT.test(txt)) {
+      if (isAgSettingsText(txt)) {
         cands.push(p);
       }
     }
@@ -822,7 +838,7 @@
 
   function scheduleInspect() {
     if (scanTimer) return;
-    var delay = (document.hidden || window.__gemOrbitBg || lastRunning || lastWaiting || sendIntentPending) ? 550 : 900;
+    var delay = (document.hidden || window.__gemOrbitBg || lastRunning || lastWaiting || sendIntentPending) ? 550 : (window.__gemOrbitSwitcherOff ? 700 : 1800);
     scanTimer = setTimeout(function () {
       scanTimer = 0;
       inspectAntigravity(false);

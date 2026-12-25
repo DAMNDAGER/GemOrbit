@@ -1,5 +1,0 @@
-<resources>
-    <string name="error_copy">Lütfen metni manuel olarak seçin ve kopyalayın</string>
-    <string name="download">İndirme başladı:</string>
-    <string name="mic_permission_denied">Mikrofon izni reddedildi</string>
-</resources>
