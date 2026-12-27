@@ -1,5 +1,6 @@
 package com.blaze.geminiftl;
 
+import android.annotation.TargetApi;
 import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -68,7 +69,9 @@ final class VpnGuard {
             appContext = ctx;
             if (!initialized) {
                 initialized = true;
-                registerCallbackLocked(ctx);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    registerCallbackApi23(ctx);
+                }
             }
         }
         return refreshSync(ctx);
@@ -95,20 +98,28 @@ final class VpnGuard {
         if (swGuardInstalled || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
         synchronized (INIT_LOCK) {
             if (swGuardInstalled) return;
-            try {
-                ServiceWorkerController controller = ServiceWorkerController.getInstance();
-                controller.setServiceWorkerClient(new ServiceWorkerClient() {
-                    @Override
-                    public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) {
-                        WebResourceResponse blocked = blockIfNoVpn(request);
-                        if (blocked != null) return blocked;
-                        return TrackerBlocker.intercept(request);
-                    }
-                });
-                swGuardInstalled = true;
-            } catch (Throwable t) {
-                Log.w(TAG, "[installServiceWorkerGuard] unavailable", t);
-            }
+            installServiceWorkerGuardApi24();
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.N)
+    private static void installServiceWorkerGuardApi24() {
+        try {
+            ServiceWorkerController controller = ServiceWorkerController.getInstance();
+            controller.setServiceWorkerClient(new VpnServiceWorkerClient());
+            swGuardInstalled = true;
+        } catch (Throwable t) {
+            Log.w(TAG, "[installServiceWorkerGuard] unavailable", t);
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.N)
+    private static final class VpnServiceWorkerClient extends ServiceWorkerClient {
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) {
+            WebResourceResponse blocked = blockIfNoVpn(request);
+            if (blocked != null) return blocked;
+            return TrackerBlocker.intercept(request);
         }
     }
 
@@ -141,10 +152,7 @@ final class VpnGuard {
             ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm == null) return false;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                Network activeNet = cm.getActiveNetwork();
-                if (activeNet == null) return false;
-                NetworkCapabilities caps = cm.getNetworkCapabilities(activeNet);
-                return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+                return queryAppDefaultVpnApi23(cm);
             } else {
                 @SuppressWarnings("deprecation")
                 NetworkInfo info = cm.getActiveNetworkInfo();
@@ -158,8 +166,16 @@ final class VpnGuard {
         }
     }
 
-    private static void registerCallbackLocked(Context ctx) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+    @TargetApi(Build.VERSION_CODES.M)
+    private static boolean queryAppDefaultVpnApi23(ConnectivityManager cm) {
+        Network activeNet = cm.getActiveNetwork();
+        if (activeNet == null) return false;
+        NetworkCapabilities caps = cm.getNetworkCapabilities(activeNet);
+        return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+    }
+
+    @TargetApi(Build.VERSION_CODES.M)
+    private static void registerCallbackApi23(Context ctx) {
         try {
             final ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm == null) return;
@@ -189,28 +205,21 @@ final class VpnGuard {
                     // Fail-closed immediately at 0ms. Only re-enable if getActiveNetwork() already points
                     // to a DIFFERENT live VPN handle (never re-trust the lost network handle itself).
                     updateState(false);
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        try {
-                            Network active = cm.getActiveNetwork();
-                            if (active != null && !active.equals(network)) {
-                                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
-                                if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                                    updateState(true);
-                                }
+                    try {
+                        Network active = cm.getActiveNetwork();
+                        if (active != null && !active.equals(network)) {
+                            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                                updateState(true);
                             }
-                        } catch (Exception ignored) {
                         }
+                    } catch (Exception ignored) {
                     }
-                }
-
-                @Override
-                public void onUnavailable() {
-                    updateState(false);
                 }
             };
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                cm.registerDefaultNetworkCallback(defaultCallback);
+                registerDefaultCallbackApi24(cm, defaultCallback);
             } else {
                 NetworkRequest req = new NetworkRequest.Builder()
                         .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
@@ -219,8 +228,13 @@ final class VpnGuard {
                 cm.registerNetworkCallback(req, defaultCallback);
             }
         } catch (Exception e) {
-            Log.w(TAG, "[registerCallbackLocked]", e);
+            Log.w(TAG, "[registerCallbackApi23]", e);
         }
+    }
+
+    @TargetApi(Build.VERSION_CODES.N)
+    private static void registerDefaultCallbackApi24(ConnectivityManager cm, ConnectivityManager.NetworkCallback cb) {
+        cm.registerDefaultNetworkCallback(cb);
     }
 
     private static void updateState(boolean active) {
