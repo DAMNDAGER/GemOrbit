@@ -31,18 +31,19 @@
 
 **GemOrbit** (renamed in-place from `Gemini-Lite-Pro`) is a lightweight, open-source, zero-third-party-SDK Android client uniting **Google Gemini** (`gemini.google.com`) and **Google Antigravity** (`antigravity.google.com`) under **GPL-3.0**.
 
-### Key Highlights (v2.0.12)
+### Key Highlights (v2.0.13)
 
-- **Zero GMS & Isolated Sandbox Login:**
+- **Zero GMS, Isolated Sandbox Login & Zero-Leak VPN Kill-Switch:**
   - Works on any Android 5.0+ device, including domestic ROMs (HyperOS, ColorOS, OriginOS, etc.) and de-Googled devices (GrapheneOS, LineageOS without GApps).
-  - Strictly preserves native WebView identity — zero UA/Client Hints spoofing and zero script injection on `accounts.google.com`.
+  - Strictly preserves native WebView identity — zero UA/Client Hints spoofing, zero script injection on `accounts.google.com`, zero location permissions, and hard-blocked WebView geolocation prompts.
+  - **Zero-Leak VPN Kill-Switch (`VpnGuard`):** Strictly binds to *this app's* active default route (`getActiveNetwork()` + `registerDefaultNetworkCallback` checking `TRANSPORT_VPN`, catching split-tunnel exclusions). Blocks cold-start and lazy-tab `loadUrl()` before VPN is active, triggers a **0ms kill-switch** (`stopLoading()` + `onPause()` + `pauseTimers()` + empty `403` interception across `WebViewClient` & `ServiceWorkerController`) on disconnect, and exits safely after a 5s zero-traffic background reconnect window.
 - **Elastic Dual-WebView & 3-Way Running Modes:**
   - **Dual / Gemini-Only / AGY-Only Modes:** Switch freely in Quick Settings. Single-engine modes completely destroy the unused WebView to save memory, hide the floating switcher, and subtly integrate GemOrbit Quick Settings into the web app's Settings menu (plus a launcher shortcut).
   - **Focus-Morph Floating Switcher & Launch Animation:** Zero vertical screen cost, OLED light/dark adaptive, drag-to-dock with API 29+ `setSystemGestureExclusionRects()` so it never conflicts with edge-swipe back. Tap to switch in 0ms; long-press to open the native OLED-adaptive **Quick Settings** card.
   - **Direct `/remote` Jump & Smart Idle Reclamation:** Signed-in Antigravity sessions open `/remote` directly. Idle background Antigravity instances are automatically reclaimed after 15 minutes (or on real low-memory trims when idle) while never killing active tasks or live Remote Control sessions.
 - **Low-Data Background Task Alerts (No FCM, Swipe-to-Kill):**
   - **Zero-Polling Dual Channel:** Strict origin-isolated `window.Notification` bridge (including verified `antigravity.static.usercontent.goog` subframes) + throttled DOM/WebRTC/Web Lock state tracking with 0ms send-intent capture. Tapping any alert opens the target tab directly.
-  - **On-Demand Foreground Service (`specialUse`) & Adaptive Network Gatekeeper:** Only runs while backgrounded with active tasks and stops immediately on returning to foreground, on task removal (`stopWithTask="true"`, `START_NOT_STICKY`, `onTaskRemoved()`), or on disconnect (monitors local `TRANSPORT_VPN` when started with VPN, or general connectivity on transparent/soft-router proxies and direct connections — 0ms, 0 traffic). Zero boot receivers, WorkManager, JobScheduler, or AlarmManager.
+  - **On-Demand Foreground Service (`specialUse`) & 0ms VPN Gatekeeper:** Only runs while backgrounded with active tasks under an active app-default VPN and stops immediately at 0ms on returning to foreground, on task removal (`stopWithTask="true"`, `START_NOT_STICKY`, `onTaskRemoved()`), or if `TRANSPORT_VPN` drops (0ms, 0 traffic). Zero boot receivers, WorkManager, JobScheduler, or AlarmManager.
 - **Flexible Download Modes, Built-In Downloads Viewer & Smart Media/Links:**
   - **3 Download Modes (Configurable in Quick Settings):**
     - **In-app (Default):** Saves HTTP and `blob:`/`data:` files cleanly into `Download/GemOrbit/` with clickable completion notifications.
@@ -62,7 +63,7 @@
 - `RECORD_AUDIO` / `MODIFY_AUDIO_SETTINGS`: Web voice input
 - `POST_NOTIFICATIONS`: Android 13+ task alert & download notifications (requested lazily on demand)
 - `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE`: On-demand background task monitoring (Android 14/15/16)
-- `ACCESS_NETWORK_STATE`: Local-only `TRANSPORT_VPN` / connectivity disconnect listener while backgrounded
+- `ACCESS_NETWORK_STATE`: Local-only app-default `TRANSPORT_VPN` Kill-Switch & disconnect listener (0ms, 0 traffic)
 - `WAKE_LOCK`: Bounded partial wake lock strictly held while `TaskMonitorService` monitors an active background task
 
 ### Download & Usage

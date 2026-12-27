@@ -85,4 +85,10 @@
     <string name="img_menu_share">分享图片</string>
     <string name="img_menu_copy_url">复制图片链接</string>
     <string name="toast_link_copied">链接已复制</string>
+    <!-- Zero-Leak VPN Kill-Switch -->
+    <string name="vpn_blocked_title">请先开启 VPN 代理</string>
+    <string name="vpn_blocked_message">为防止直连暴露真实 IP，已拦截全部网络请求。请先开启 VPN，并确认已将 GemOrbit 加入分应用代理。</string>
+    <string name="vpn_blocked_recheck">重新检测</string>
+    <string name="vpn_blocked_exit">退出应用</string>
+    <string name="vpn_not_detected_toast">仍未检测到本应用的 VPN 代理连接</string>
 </resources>

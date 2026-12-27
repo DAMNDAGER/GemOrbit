@@ -86,4 +86,10 @@
     <string name="img_menu_share">Share image</string>
     <string name="img_menu_copy_url">Copy image link</string>
     <string name="toast_link_copied">Link copied</string>
+    <!-- Zero-Leak VPN Kill-Switch -->
+    <string name="vpn_blocked_title">VPN Required</string>
+    <string name="vpn_blocked_message">To prevent direct IP leaks, all network connections are blocked. Turn on your VPN and make sure GemOrbit is included in your per-app proxy rules.</string>
+    <string name="vpn_blocked_recheck">Check again</string>
+    <string name="vpn_blocked_exit">Exit</string>
+    <string name="vpn_not_detected_toast">VPN not active for GemOrbit yet</string>
 </resources>

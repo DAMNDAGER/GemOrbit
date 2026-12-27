@@ -139,6 +139,10 @@ final class OrbitDownloadHelper {
     }
 
     void handleHttpDownload(String url, String userAgent, String filename, String mimetype, String referer) {
+        if (!VpnGuard.refreshSync(activity)) {
+            Toast.makeText(activity, R.string.vpn_not_detected_toast, Toast.LENGTH_SHORT).show();
+            return;
+        }
         String mime = cleanMime(mimetype);
         String safeName = sanitizeDownloadName(filename, mime);
         if (downloadMode == MODE_EXTERNAL) {
@@ -483,6 +487,7 @@ final class OrbitDownloadHelper {
         HttpURLConnection conn = null;
         try {
             for (int hop = 0; hop < 6; hop++) {
+                if (!VpnGuard.isVpnActive()) throw new IOException("VPN Required");
                 URL u = new URL(currentUrl);
                 conn = (HttpURLConnection) u.openConnection();
                 conn.setInstanceFollowRedirects(false);

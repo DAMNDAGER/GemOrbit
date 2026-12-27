@@ -31,11 +31,12 @@
 
 **GemOrbit**（原 `Gemini-Lite-Pro` 在 GitHub 原地升级更名）是一款轻量、开源、零第三方 SDK 的 Android 客户端，将 **Google Gemini** 与 **Google Antigravity** 融合于同一套原生 WebView 登录态中，遵循 **GPL-3.0** 协议。
 
-### 核心特性（v2.0.12）
+### 核心特性（v2.0.13）
 
-- **🛡️ 零 GMS 依赖与独立沙盒登录**
+- **🛡️ 零 GMS 依赖、独立沙盒登录与零直连漏包（VPN Kill-Switch）**
   - 适配任意 Android 5.0+ 设备，对国产系统（澎湃 OS、ColorOS、OriginOS 等）与去谷歌（De-Googled）设备开箱即用。
-  - 严禁伪造桌面 UA / 篡改 Client Hints，严禁向 `accounts.google.com` 注入任何脚本，零风控、零账号追踪。
+  - 严禁伪造桌面 UA / 篡改 Client Hints，严禁向 `accounts.google.com` 注入任何脚本，零定位权限并无条件拒绝浏览器地理定位请求。
+  - **零直连漏包（`VpnGuard`）**：严格绑定**本应用默认路由**（`getActiveNetwork()` + `registerDefaultNetworkCallback` 校验 `TRANSPORT_VPN`，分应用代理漏勾本 App 也能精准拦截）；无 VPN 严禁冷启动/懒加载 `loadUrl()`，断连 **0ms 急刹**（`stopLoading` + `onPause` + `pauseTimers` + `WebViewClient` & `ServiceWorkerController` 底层 403 硬拦截），后台断连 5 秒零流量观察窗未恢复自动安全退出进程。
 - **⚡ 弹性双 WebView 与三档运行模式**
   - **双端 / 仅 Gemini / 仅 AGY 三档运行模式**：可在快捷设置中随时切换。单端模式会彻底释放另一端 WebView 内存并隐藏悬浮球，同时把 GemOrbit 快捷设置淡蓝色融入对应网页的「设置」菜单中，亦可通过长按桌面图标直达。
   - **聚焦形变悬浮切换器 & 原生快捷设置**：0dp 垂直占用、自动半收折、深浅色 OLED 自适应、支持上下拖动与 Android 15 / 澎湃 OS 侧滑手势排除区（`setSystemGestureExclusionRects`）；单击 0ms 秒切，长按弹出原生快捷设置卡片（可配置后台提醒、省电策略、默认启动页、运行模式、下载方式与手动释放内存）。
@@ -43,7 +44,7 @@
 - **🔔 无 FCM 低流量后台任务提醒（划掉必死 + 后台本地 VPN 守门）**
   - **零轮询双通道**：通过严格 Origin 隔离的 `window.Notification` 桥接（含已校验的 `antigravity.static.usercontent.goog` 子框架）+ WebRTC / Web Lock / DOM 状态机与 0ms 发送意图捕获，及时推送 Antigravity 授权确认（`Needs you`）/ 任务完成与 Gemini Agent 提醒，点击通知直切对应页面。
   - **按需前台保活 & 划掉必死**：仅在开启提醒且存在活跃任务切后台时按需挂起低优先级静音通知与有界 `WAKE_LOCK`，回前台即自动撤掉；Service 声明 `android:stopWithTask="true"` + `START_NOT_STICKY` + `onTaskRemoved()` 瞬间自停，**零开机自启、零 WorkManager / JobScheduler / AlarmManager**。
-  - **后台本地自适应网络守门**：冷启动零联网检测；仅在后台保活期间纯本地监听网络（0ms、0 流量）——本机开启 VPN 时监听 `TRANSPORT_VPN` 断开即停，海外直连或软路由/旁路由透明代理环境下同样可正常保活并在彻底断网时自动停止。
+  - **0ms 本地 VPN 守门**：通过 `VpnGuard` 纯本地监听本应用默认路由 `TRANSPORT_VPN`（0ms、0 流量），VPN 断开瞬间立即停止保活并冻结全部 WebView，杜绝任何直连漏包。
 - **📥 三档下载方式、内置「我的下载」与外链/图片增强**
   - **快捷设置内独立配置下载方式**（设好即生效，无需每次确认）：
     - **应用内（默认）**：HTTP 与 `blob:`/`data:` 文件统一归档至 **`Download/GemOrbit/`**，下载完成后推送可点击直接打开的通知。
@@ -63,7 +64,7 @@
 - `RECORD_AUDIO` / `MODIFY_AUDIO_SETTINGS`：网页语音输入
 - `POST_NOTIFICATIONS`：Android 13+ 任务提醒与文件下载完成通知（按需懒申请）
 - `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE`：Android 14/15/16 按需后台任务监听
-- `ACCESS_NETWORK_STATE`：仅后台本地监听 `TRANSPORT_VPN` / 网络断开状态
+- `ACCESS_NETWORK_STATE`：纯本地监听本应用默认路由 `TRANSPORT_VPN` 状态（0ms、0 流量）
 - `WAKE_LOCK`：仅在 `TaskMonitorService` 监听活跃后台任务期间持有的有界局部唤醒锁
 
 ### 下载与使用

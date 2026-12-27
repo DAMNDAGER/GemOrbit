@@ -29,6 +29,8 @@ public class GeminiApp extends Application {
     public void onCreate() {
         super.onCreate();
         final Context app = getApplicationContext();
+        // Initialize app-default-route VPN monitor immediately before any Activity/WebView starts
+        VpnGuard.init(app);
         new Thread(() -> {
             // Warm up theme SharedPreferences disk read off the UI thread
             app.getSharedPreferences("gemini_lite", MODE_PRIVATE).getInt("bar_light", 0xFFFAF9F9);

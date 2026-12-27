@@ -60,8 +60,8 @@ def main():
     # 1. Gradle identity & version
     gradle = read_text("app/build.gradle")
     check('applicationId "com.blaze.geminiftl.pro"' in gradle, "applicationId preserved as com.blaze.geminiftl.pro")
-    check("versionCode 20012" in gradle, "versionCode bumped to 20012")
-    check('versionName "2.0.12"' in gradle, 'versionName bumped to "2.0.12"')
+    check("versionCode 20013" in gradle, "versionCode bumped to 20013")
+    check('versionName "2.0.13"' in gradle, 'versionName bumped to "2.0.13"')
     check("signingConfigs.ci" in gradle, "fixed CI signingConfig preserved")
 
     # 2. Rebranding check
@@ -125,6 +125,8 @@ def main():
     }
     check(perms == expected_perms, f"Manifest permissions match exact 9-item allowlist ({len(perms)} found)")
     check('android:windowSoftInputMode="adjustResize"' in manifest_text, "MainActivity declares windowSoftInputMode=adjustResize")
+    check("ACCESS_FINE_LOCATION" not in manifest_text and "ACCESS_COARSE_LOCATION" not in manifest_text,
+          "No location permissions declared in AndroidManifest.xml")
     check("RECEIVE_BOOT_COMPLETED" not in manifest_text, "No boot auto-start permission")
 
     services = root.findall("application/service")
@@ -149,14 +151,22 @@ def main():
     svc_code = strip_comments(svc_java)
     check("START_NOT_STICKY" in svc_code, "TaskMonitorService returns START_NOT_STICKY")
     check("onTaskRemoved(" in svc_code, "TaskMonitorService overrides onTaskRemoved()")
-    check("TRANSPORT_VPN" in svc_code and "hasUsableNetwork(" in svc_code,
-          "TaskMonitorService monitors local TRANSPORT_VPN with adaptive soft-router/direct fallback")
+    check("VpnGuard.refreshSync(" in svc_code and "VpnGuard.addListener(" in svc_code
+          and "getAllNetworks(" not in svc_code,
+          "TaskMonitorService uses VpnGuard app-default-route kill-switch without broad getAllNetworks()")
     for forbidden in ("WorkManager", "JobScheduler", "AlarmManager", "BOOT_COMPLETED"):
         check(forbidden not in svc_code, f"TaskMonitorService does not use {forbidden}")
 
     main_java = read_text("app/src/main/java/com/blaze/geminiftl/MainActivity.java")
     main_code = strip_comments(main_java)
-    check("pauseTimers(" not in main_code, "MainActivity NEVER calls global pauseTimers()")
+    vpn_guard_code = strip_comments(read_text("app/src/main/java/com/blaze/geminiftl/VpnGuard.java"))
+    check("getActiveNetwork()" in vpn_guard_code and "registerDefaultNetworkCallback(" in vpn_guard_code
+          and "TRANSPORT_VPN" in vpn_guard_code and "getAllNetworks(" not in vpn_guard_code
+          and "ServiceWorkerController" in vpn_guard_code and "VPN Required" in vpn_guard_code,
+          "VpnGuard binds strictly to app default route (getActiveNetwork + registerDefaultNetworkCallback) and guards ServiceWorkerController")
+    check("triggerZeroMsVpnKillSwitch()" in main_code and "VpnGuard.blockIfNoVpn(" in main_code
+          and "onGeolocationPermissionsShowPrompt(" in main_code and "loadUrlGuarded(" in main_code,
+          "MainActivity enforces Zero-Leak VPN Kill-Switch, hard loadUrl gate, 403 intercept & geolocation block")
     check("accounts.google.com" not in main_code, "MainActivity NEVER injects scripts into accounts.google.com")
     check("onUserLeaveHint()" in main_code and "armBackgroundMonitorIfNeeded()" in main_code,
           "MainActivity arms TaskMonitorService in onUserLeaveHint/onPause (Android 15 FGS safe)")
