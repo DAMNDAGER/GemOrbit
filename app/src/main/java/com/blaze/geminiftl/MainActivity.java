@@ -235,23 +235,6 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private boolean initialStartAg = false;
     private boolean geminiInterruptedBeforeLoad = false;
     private boolean agInterruptedBeforeLoad = false;
-    private final Runnable vpnBgExitRunnable = () -> {
-        if (isForeground) return;
-        if (VpnGuard.refreshSync(this)) {
-            onVpnRestored();
-            return;
-        }
-        Log.i(TAG, "[vpnBgExit] VPN did not recover within 5s in background; exiting process safely");
-        exitAppSafely();
-    };
-    private final VpnGuard.Listener vpnGuardListener = active -> runOnUiThread(() -> {
-        if (isFinishing() || isDestroyed()) return;
-        if (!active) {
-            triggerZeroMsVpnKillSwitch();
-        } else {
-            onVpnRestored();
-        }
-    });
     private long geminiSendPendingUntilMs = 0L;
     private long agSendPendingUntilMs = 0L;
 
@@ -398,6 +381,23 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             barHandler.postDelayed(this, BG_PROBE_INTERVAL_MS);
         }
     };
+    private final Runnable vpnBgExitRunnable = () -> {
+        if (isForeground) return;
+        if (VpnGuard.refreshSync(this)) {
+            onVpnRestored();
+            return;
+        }
+        Log.i(TAG, "[vpnBgExit] VPN did not recover within 5s in background; exiting process safely");
+        exitAppSafely();
+    };
+    private final VpnGuard.Listener vpnGuardListener = active -> runOnUiThread(() -> {
+        if (isFinishing() || isDestroyed()) return;
+        if (!active) {
+            triggerZeroMsVpnKillSwitch();
+        } else {
+            onVpnRestored();
+        }
+    });
 
     private android.graphics.Bitmap barPixel;
     private boolean barSampling = false;
