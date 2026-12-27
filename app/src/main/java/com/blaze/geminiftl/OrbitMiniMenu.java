@@ -13,6 +13,7 @@ import android.view.ViewGroup;
 import android.view.animation.PathInterpolator;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
+import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 
@@ -29,6 +30,8 @@ final class OrbitMiniMenu {
         void onOpenBatterySettings();
         void onSetDefaultStartTab(boolean startAntigravity);
         void onSelectAppMode(int appMode);
+        void onSelectDownloadMode(int downloadMode);
+        void onOpenDownloads();
         void onReloadCurrent();
         void onReclaimAntigravity();
     }
@@ -44,6 +47,7 @@ final class OrbitMiniMenu {
             boolean batteryUnrestricted,
             boolean defaultStartAntigravity,
             int appMode,
+            int downloadMode,
             boolean antigravityLoaded,
             Callbacks cb
     ) {
@@ -75,8 +79,13 @@ final class OrbitMiniMenu {
             card.setElevation(dp(density, 12));
         }
 
+        ScrollView scrollWrap = new ScrollView(context);
+        scrollWrap.setVerticalScrollBarEnabled(false);
+        scrollWrap.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        scrollWrap.addView(card, new ViewGroup.LayoutParams(cardWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         final PopupWindow popup = new PopupWindow(
-                card,
+                scrollWrap,
                 cardWidthPx,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 true
@@ -227,7 +236,85 @@ final class OrbitMiniMenu {
 
         card.addView(makeDivider(context, density, dividerColor));
 
-        // 5. Compact bottom action pills (Reload | Release AGY)
+        // 5. Download mode 3-way selector + quick "View Downloads" link
+        LinearLayout dlCol = new LinearLayout(context);
+        dlCol.setOrientation(LinearLayout.VERTICAL);
+        dlCol.setPadding(dp(density, 2), dp(density, 9), dp(density, 2), dp(density, 9));
+
+        LinearLayout dlHeader = new LinearLayout(context);
+        dlHeader.setOrientation(LinearLayout.HORIZONTAL);
+        dlHeader.setGravity(Gravity.CENTER_VERTICAL);
+        dlHeader.setPadding(0, 0, 0, dp(density, 7));
+
+        TextView dlLabel = makePrimaryLabel(context, context.getString(R.string.mini_menu_download_mode), primaryText);
+        dlLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView dlViewLink = new TextView(context);
+        dlViewLink.setText(R.string.mini_menu_view_downloads);
+        dlViewLink.setTextColor(accentBlue);
+        dlViewLink.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        dlViewLink.setTypeface(Typeface.DEFAULT_BOLD);
+        dlViewLink.setOnClickListener(v -> {
+            popup.dismiss();
+            cb.onOpenDownloads();
+        });
+        dlHeader.addView(dlLabel);
+        dlHeader.addView(dlViewLink);
+        dlCol.addView(dlHeader);
+
+        LinearLayout dlSegWrap = new LinearLayout(context);
+        dlSegWrap.setOrientation(LinearLayout.HORIZONTAL);
+        dlSegWrap.setPadding(dp(density, 2), dp(density, 2), dp(density, 2), dp(density, 2));
+        dlSegWrap.setBackground(roundedRect(segBg, dp(density, 10), 0, 0));
+
+        TextView dlInAppSeg = makeEqualSegmentButton(
+                context, density, context.getString(R.string.mini_menu_dl_in_app),
+                downloadMode == MainActivity.DOWNLOAD_MODE_IN_APP, segActiveBg, accentBlue, secondaryText);
+        TextView dlSaveAsSeg = makeEqualSegmentButton(
+                context, density, context.getString(R.string.mini_menu_dl_save_as),
+                downloadMode == MainActivity.DOWNLOAD_MODE_SAVE_AS, segActiveBg, accentBlue, secondaryText);
+        TextView dlExtSeg = makeEqualSegmentButton(
+                context, density, context.getString(R.string.mini_menu_dl_browser),
+                downloadMode == MainActivity.DOWNLOAD_MODE_EXTERNAL, segActiveBg, accentBlue, secondaryText);
+
+        TextView dlHint = new TextView(context);
+        dlHint.setText(downloadModeHintRes(downloadMode));
+        dlHint.setTextColor(secondaryText);
+        dlHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        dlHint.setPadding(dp(density, 2), dp(density, 5), dp(density, 2), 0);
+
+        dlInAppSeg.setOnClickListener(v -> {
+            cb.onSelectDownloadMode(MainActivity.DOWNLOAD_MODE_IN_APP);
+            updateSegmentStyle(dlInAppSeg, true, density, segActiveBg, accentBlue, secondaryText);
+            updateSegmentStyle(dlSaveAsSeg, false, density, segActiveBg, accentBlue, secondaryText);
+            updateSegmentStyle(dlExtSeg, false, density, segActiveBg, accentBlue, secondaryText);
+            dlHint.setText(downloadModeHintRes(MainActivity.DOWNLOAD_MODE_IN_APP));
+        });
+        dlSaveAsSeg.setOnClickListener(v -> {
+            cb.onSelectDownloadMode(MainActivity.DOWNLOAD_MODE_SAVE_AS);
+            updateSegmentStyle(dlInAppSeg, false, density, segActiveBg, accentBlue, secondaryText);
+            updateSegmentStyle(dlSaveAsSeg, true, density, segActiveBg, accentBlue, secondaryText);
+            updateSegmentStyle(dlExtSeg, false, density, segActiveBg, accentBlue, secondaryText);
+            dlHint.setText(downloadModeHintRes(MainActivity.DOWNLOAD_MODE_SAVE_AS));
+        });
+        dlExtSeg.setOnClickListener(v -> {
+            cb.onSelectDownloadMode(MainActivity.DOWNLOAD_MODE_EXTERNAL);
+            updateSegmentStyle(dlInAppSeg, false, density, segActiveBg, accentBlue, secondaryText);
+            updateSegmentStyle(dlSaveAsSeg, false, density, segActiveBg, accentBlue, secondaryText);
+            updateSegmentStyle(dlExtSeg, true, density, segActiveBg, accentBlue, secondaryText);
+            dlHint.setText(downloadModeHintRes(MainActivity.DOWNLOAD_MODE_EXTERNAL));
+        });
+
+        dlSegWrap.addView(dlInAppSeg);
+        dlSegWrap.addView(dlSaveAsSeg);
+        dlSegWrap.addView(dlExtSeg);
+        dlCol.addView(dlSegWrap);
+        dlCol.addView(dlHint);
+        card.addView(dlCol);
+
+        card.addView(makeDivider(context, density, dividerColor));
+
+        // 6. Compact bottom action pills (Reload | Release AGY)
         LinearLayout actionsRow = new LinearLayout(context);
         actionsRow.setOrientation(LinearLayout.HORIZONTAL);
         actionsRow.setPadding(0, dp(density, 8), 0, dp(density, 2));
@@ -260,9 +347,13 @@ final class OrbitMiniMenu {
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         );
         int menuW = card.getMeasuredWidth();
-        int menuH = card.getMeasuredHeight();
         int screenW = rootView.getWidth();
         int screenH = rootView.getHeight();
+        int maxMenuH = screenH > 0 ? Math.max(dp(density, 220), screenH - dp(density, 72)) : card.getMeasuredHeight();
+        int menuH = Math.min(card.getMeasuredHeight(), maxMenuH);
+        if (card.getMeasuredHeight() > maxMenuH) {
+            popup.setHeight(maxMenuH);
+        }
         int margin = dp(density, 12);
 
         if (anchor != null && anchor.getVisibility() == View.VISIBLE && screenW > 0 && screenH > 0) {
@@ -382,6 +473,16 @@ final class OrbitMiniMenu {
         int g = Color.green(color);
         int b = Color.blue(color);
         return (r * 299 + g * 587 + b * 114) / 1000 <= 140;
+    }
+
+    private static int downloadModeHintRes(int downloadMode) {
+        if (downloadMode == MainActivity.DOWNLOAD_MODE_SAVE_AS) {
+            return R.string.mini_menu_dl_hint_save_as;
+        }
+        if (downloadMode == MainActivity.DOWNLOAD_MODE_EXTERNAL) {
+            return R.string.mini_menu_dl_hint_browser;
+        }
+        return R.string.mini_menu_dl_hint_in_app;
     }
 
     private static int dp(float density, int v) {

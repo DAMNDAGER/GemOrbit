@@ -60,8 +60,8 @@ def main():
     # 1. Gradle identity & version
     gradle = read_text("app/build.gradle")
     check('applicationId "com.blaze.geminiftl.pro"' in gradle, "applicationId preserved as com.blaze.geminiftl.pro")
-    check("versionCode 20010" in gradle, "versionCode bumped to 20010")
-    check('versionName "2.0.10"' in gradle, 'versionName bumped to "2.0.10"')
+    check("versionCode 20011" in gradle, "versionCode bumped to 20011")
+    check('versionName "2.0.11"' in gradle, 'versionName bumped to "2.0.11"')
     check("signingConfigs.ci" in gradle, "fixed CI signingConfig preserved")
 
     # 2. Rebranding check
@@ -226,6 +226,16 @@ def main():
           "NotificationHelper enforces single-slot replacement, alerts_v2 channel migration & sync pre-detach alert post")
     check("ACTION_APPROVAL_QUICK_CLICK" not in notif_java and "ACTION_APPROVAL_QUICK_CLICK" not in svc_code,
           "Quick-action notification buttons cleanly removed from NotificationHelper & TaskMonitorService")
+    check("CHANNEL_DOWNLOADS" in notif_java and "postDownloadCompleteNotification(" in notif_java,
+          "NotificationHelper provides isolated gemorbit_downloads channel and clickable completion alert")
+    check("DOWNLOAD_MODE_IN_APP" in main_code and "DOWNLOAD_MODE_SAVE_AS" in main_code
+          and "DOWNLOAD_MODE_EXTERNAL" in main_code and "OrbitDownloadsDialog.show(" in main_code,
+          "MainActivity implements 3-way download mode and OrbitDownloadsDialog viewer")
+    file_paths_xml = read_text("app/src/main/res/xml/file_paths.xml")
+    check('path="downloads/"' in file_paths_xml and 'path="Download/"' in file_paths_xml,
+          "file_paths.xml exposes private downloads cache and public Download paths for FileProvider")
+    check(os.path.isfile(os.path.join(ROOT, "app/src/main/java/com/blaze/geminiftl/OrbitDownloadsDialog.java")),
+          "OrbitDownloadsDialog.java exists")
 
     code_js = strip_comments(read_text("app/src/main/assets/code_blocks.js"))
     check("const LINES = 6;" in code_js and "flex-wrap:wrap!important" in code_js and "isCollapsedOrHidden" in code_js,

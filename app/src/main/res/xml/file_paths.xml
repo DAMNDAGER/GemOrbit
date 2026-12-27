@@ -2,4 +2,6 @@
 <paths>
     <cache-path name="captures" path="captures/" />
     <cache-path name="diag" path="diag/" />
+    <cache-path name="downloads" path="downloads/" />
+    <external-path name="public_downloads" path="Download/" />
 </paths>

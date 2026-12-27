@@ -53,4 +53,31 @@
     <string name="mode_agy_only_dialog_title">已徹底關閉 Gemini</string>
     <string name="mode_agy_only_dialog_message">已徹底關閉並釋放 Gemini，同時隱藏懸浮球。GemOrbit 快捷設定已淡藍色融入 Antigravity 的「設定」選單中，也可長按桌面 GemOrbit 圖示隨時切回雙端模式。</string>
     <string name="switcher_off_dialog_ok">知道了</string>
+    <!-- Download Modes & Downloads Viewer -->
+    <string name="notif_channel_downloads">檔案下載</string>
+    <string name="notif_channel_downloads_desc">檔案下載完成時顯示可點擊開啟的通知</string>
+    <string name="notif_download_saved_body">已儲存至 %1$s · 點擊開啟</string>
+    <string name="download_started_in_dir">開始下載至 %1$s：</string>
+    <string name="download_saved_in_dir">已儲存至 %1$s：</string>
+    <string name="download_saved_custom">已儲存檔案：</string>
+    <string name="mini_menu_download_mode">下載方式</string>
+    <string name="mini_menu_view_downloads">檢視下載 ›</string>
+    <string name="mini_menu_dl_in_app">應用程式內</string>
+    <string name="mini_menu_dl_save_as">另存新檔</string>
+    <string name="mini_menu_dl_browser">預設瀏覽器</string>
+    <string name="mini_menu_dl_hint_in_app">儲存至 Download/GemOrbit/，完成後可點擊通知開啟</string>
+    <string name="mini_menu_dl_hint_save_as">每次透過系統檔案選擇器自選儲存位置</string>
+    <string name="mini_menu_dl_hint_browser">直連由預設瀏覽器開啟，Blob 自動轉交外部應用程式</string>
+    <string name="downloads_title">我的下載</string>
+    <string name="downloads_path_hint">儲存位置：Download/GemOrbit/</string>
+    <string name="downloads_clear">清空</string>
+    <string name="downloads_empty">暫無應用程式內下載紀錄\n應用程式內下載的檔案預設儲存在 Download/GemOrbit/</string>
+    <string name="downloads_status_running">下載中…</string>
+    <string name="downloads_status_failed">下載失敗</string>
+    <string name="downloads_share">分享</string>
+    <string name="downloads_open_system">系統下載</string>
+    <string name="downloads_close">關閉</string>
+    <string name="downloads_loc_save_as">另存新檔</string>
+    <string name="downloads_still_running">檔案仍在下載中…</string>
+    <string name="downloads_file_missing">找不到檔案，可能已被移動或刪除</string>
 </resources>

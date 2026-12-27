@@ -5,9 +5,11 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.SystemClock;
 
@@ -26,9 +28,12 @@ final class NotificationHelper {
     static final String CHANNEL_ALERTS = "gemorbit_alerts_v2";
     private static final String LEGACY_CHANNEL_ALERTS = "gemorbit_alerts";
     static final String CHANNEL_MONITOR = "gemorbit_monitor";
+    static final String CHANNEL_DOWNLOADS = "gemorbit_downloads";
     static final int MONITOR_NOTIFICATION_ID = 20001;
     static final int ALERT_NOTIFICATION_ID_A = 20002;
     static final int ALERT_NOTIFICATION_ID_B = 20003;
+    private static final int DOWNLOAD_NOTIFICATION_ID_BASE = 20100;
+    private static final int DOWNLOAD_NOTIFICATION_ID_SLOTS = 20;
     static final String EXTRA_TARGET_TAB = "com.blaze.geminiftl.pro.EXTRA_TARGET_TAB";
     static final String TAB_GEMINI = "gemini";
     static final String TAB_ANTIGRAVITY = "antigravity";
@@ -39,6 +44,7 @@ final class NotificationHelper {
     private static final Map<String, Long> recentFingerprints = new HashMap<>();
     private static final Map<String, Long> lastTabAlertAt = new HashMap<>();
     private static int activeAlertId = ALERT_NOTIFICATION_ID_A;
+    private static int downloadNotifSeq = 0;
 
     private NotificationHelper() {}
 
@@ -86,6 +92,16 @@ final class NotificationHelper {
         monitor.enableVibration(false);
         monitor.setShowBadge(false);
         nm.createNotificationChannel(monitor);
+
+        NotificationChannel downloads = new NotificationChannel(
+                CHANNEL_DOWNLOADS,
+                context.getString(R.string.notif_channel_downloads),
+                NotificationManager.IMPORTANCE_DEFAULT
+        );
+        downloads.setDescription(context.getString(R.string.notif_channel_downloads_desc));
+        downloads.setSound(null, null);
+        downloads.enableVibration(false);
+        nm.createNotificationChannel(downloads);
     }
 
     static boolean hasNotificationPermission(Context context) {
@@ -249,5 +265,53 @@ final class NotificationHelper {
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .setContentIntent(tapPi)
                 .build();
+    }
+
+    /**
+     * Posts a clickable download-completed notification on an isolated channel and ID range
+     * so it never interferes with the single-slot task alert or foreground monitor notification.
+     */
+    static synchronized void postDownloadCompleteNotification(
+            Context context,
+            String filename,
+            Uri contentUri,
+            String mimeType,
+            String locationLabel
+    ) {
+        if (context == null || contentUri == null || !hasNotificationPermission(context)) return;
+        ensureChannels(context);
+        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+
+        String safeName = (filename == null || filename.trim().isEmpty()) ? "GemOrbit" : filename.trim();
+        String effectiveMime = (mimeType == null || mimeType.trim().isEmpty()) ? "*/*" : mimeType.trim();
+        Intent viewIntent = new Intent(Intent.ACTION_VIEW);
+        viewIntent.setDataAndType(contentUri, effectiveMime);
+        viewIntent.setClipData(ClipData.newRawUri(safeName, contentUri));
+        viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+
+        int slot = downloadNotifSeq % DOWNLOAD_NOTIFICATION_ID_SLOTS;
+        downloadNotifSeq++;
+        int notifId = DOWNLOAD_NOTIFICATION_ID_BASE + slot;
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
+        PendingIntent pi = PendingIntent.getActivity(context, notifId, viewIntent, flags);
+
+        String loc = (locationLabel == null || locationLabel.trim().isEmpty())
+                ? "Download/GemOrbit"
+                : locationLabel.trim();
+        String body = context.getString(R.string.notif_download_saved_body, loc);
+
+        Notification notif = new NotificationCompat.Builder(context, CHANNEL_DOWNLOADS)
+                .setSmallIcon(R.drawable.ic_launcher_monochrome)
+                .setContentTitle(safeName)
+                .setContentText(body)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setSilent(true)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build();
+        nm.notify(notifId, notif);
     }
 }

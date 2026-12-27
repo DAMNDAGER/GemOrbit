@@ -54,4 +54,31 @@
     <string name="mode_agy_only_dialog_title">Gemini Disabled</string>
     <string name="mode_agy_only_dialog_message">Gemini has been completely disabled and released from memory, and the floating switcher is hidden. GemOrbit settings are subtly integrated in the Antigravity Settings menu (in soft light blue), or long-press the GemOrbit app icon anytime to switch back.</string>
     <string name="switcher_off_dialog_ok">Got it</string>
+    <!-- Download Modes & Downloads Viewer -->
+    <string name="notif_channel_downloads">Downloads</string>
+    <string name="notif_channel_downloads_desc">Shows clickable notifications when files finish downloading</string>
+    <string name="notif_download_saved_body">Saved to %1$s · Tap to open</string>
+    <string name="download_started_in_dir">Downloading to %1$s:</string>
+    <string name="download_saved_in_dir">Saved to %1$s:</string>
+    <string name="download_saved_custom">Saved file:</string>
+    <string name="mini_menu_download_mode">Download mode</string>
+    <string name="mini_menu_view_downloads">Downloads ›</string>
+    <string name="mini_menu_dl_in_app">In-app</string>
+    <string name="mini_menu_dl_save_as">Save as</string>
+    <string name="mini_menu_dl_browser">Browser</string>
+    <string name="mini_menu_dl_hint_in_app">Saves to Download/GemOrbit/ with clickable notification</string>
+    <string name="mini_menu_dl_hint_save_as">Pick destination folder each time via system picker</string>
+    <string name="mini_menu_dl_hint_browser">Opens links in default browser; hands off blobs externally</string>
+    <string name="downloads_title">My Downloads</string>
+    <string name="downloads_path_hint">Saved in Download/GemOrbit/</string>
+    <string name="downloads_clear">Clear</string>
+    <string name="downloads_empty">No in-app downloads yet.\nFiles saved in-app are stored in Download/GemOrbit/.</string>
+    <string name="downloads_status_running">Downloading…</string>
+    <string name="downloads_status_failed">Failed</string>
+    <string name="downloads_share">Share</string>
+    <string name="downloads_open_system">System Downloads</string>
+    <string name="downloads_close">Close</string>
+    <string name="downloads_loc_save_as">Save as</string>
+    <string name="downloads_still_running">File is still downloading…</string>
+    <string name="downloads_file_missing">File not found or already deleted</string>
 </resources>
