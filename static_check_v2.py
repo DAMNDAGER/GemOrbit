@@ -60,8 +60,8 @@ def main():
     # 1. Gradle identity & version
     gradle = read_text("app/build.gradle")
     check('applicationId "com.blaze.geminiftl.pro"' in gradle, "applicationId preserved as com.blaze.geminiftl.pro")
-    check("versionCode 20011" in gradle, "versionCode bumped to 20011")
-    check('versionName "2.0.11"' in gradle, 'versionName bumped to "2.0.11"')
+    check("versionCode 20012" in gradle, "versionCode bumped to 20012")
+    check('versionName "2.0.12"' in gradle, 'versionName bumped to "2.0.12"')
     check("signingConfigs.ci" in gradle, "fixed CI signingConfig preserved")
 
     # 2. Rebranding check
@@ -149,7 +149,8 @@ def main():
     svc_code = strip_comments(svc_java)
     check("START_NOT_STICKY" in svc_code, "TaskMonitorService returns START_NOT_STICKY")
     check("onTaskRemoved(" in svc_code, "TaskMonitorService overrides onTaskRemoved()")
-    check("TRANSPORT_VPN" in svc_code, "TaskMonitorService monitors local TRANSPORT_VPN")
+    check("TRANSPORT_VPN" in svc_code and "hasUsableNetwork(" in svc_code,
+          "TaskMonitorService monitors local TRANSPORT_VPN with adaptive soft-router/direct fallback")
     for forbidden in ("WorkManager", "JobScheduler", "AlarmManager", "BOOT_COMPLETED"):
         check(forbidden not in svc_code, f"TaskMonitorService does not use {forbidden}")
 
@@ -194,8 +195,9 @@ def main():
     check("antigravity.static.usercontent.goog" in notify_js and "ancestorOrigins" in notify_js,
           "notify_bridge.js allows verified antigravity.static.usercontent.goog subframe")
     check("notify_bridge.js uses zero setInterval polling" if False else "setInterval" not in notify_js, "notify_bridge.js uses zero setInterval polling")
-    check("send_intent" in notify_js and "e.isComposing" in notify_js and "dom_alert" not in notify_js,
-          "notify_bridge.js captures 0ms send_intent with IME guard and delegates done adjudication to MainActivity")
+    check("send_intent" in notify_js and "e.isComposing" in notify_js and "dom_alert" not in notify_js
+          and "copy_text" in notify_js and "navigator.clipboard" in notify_js,
+          "notify_bridge.js captures 0ms send_intent with IME guard, clipboard fallback, and delegates done adjudication to MainActivity")
 
     ag_js = strip_comments(read_text("app/src/main/assets/antigravity_state.js"))
     check("WrappedWebSocket.prototype = OrigWebSocket.prototype" in ag_js
@@ -229,17 +231,24 @@ def main():
     check("CHANNEL_DOWNLOADS" in notif_java and "postDownloadCompleteNotification(" in notif_java,
           "NotificationHelper provides isolated gemorbit_downloads channel and clickable completion alert")
     check("DOWNLOAD_MODE_IN_APP" in main_code and "DOWNLOAD_MODE_SAVE_AS" in main_code
-          and "DOWNLOAD_MODE_EXTERNAL" in main_code and "OrbitDownloadsDialog.show(" in main_code,
-          "MainActivity implements 3-way download mode and OrbitDownloadsDialog viewer")
+          and "DOWNLOAD_MODE_EXTERNAL" in main_code and "OrbitDownloadsDialog.show(" in main_code
+          and "OrbitLinkPolicy.shouldOpenExternally(" in main_code and "onCreateWindow(" in main_code
+          and "copy_text" in main_code,
+          "MainActivity implements 3-way download mode, OrbitDownloadsDialog viewer, external link routing, and clipboard fallback")
     file_paths_xml = read_text("app/src/main/res/xml/file_paths.xml")
     check('path="downloads/"' in file_paths_xml and 'path="Download/"' in file_paths_xml,
           "file_paths.xml exposes private downloads cache and public Download paths for FileProvider")
     check(os.path.isfile(os.path.join(ROOT, "app/src/main/java/com/blaze/geminiftl/OrbitDownloadsDialog.java")),
           "OrbitDownloadsDialog.java exists")
+    check(os.path.isfile(os.path.join(ROOT, "app/src/main/java/com/blaze/geminiftl/OrbitDownloadHelper.java")),
+          "OrbitDownloadHelper.java exists")
+    check(os.path.isfile(os.path.join(ROOT, "app/src/main/java/com/blaze/geminiftl/OrbitLinkPolicy.java")),
+          "OrbitLinkPolicy.java exists")
 
     code_js = strip_comments(read_text("app/src/main/assets/code_blocks.js"))
-    check("const LINES = 6;" in code_js and "flex-wrap:wrap!important" in code_js and "isCollapsedOrHidden" in code_js,
-          "code_blocks.js enforces 6-line wrap-safe layout, fade preview & Thinking collapse cleanup")
+    check("const LINES = 6;" in code_js and "flex-wrap:wrap!important" in code_js and "isCollapsedOrHidden" in code_js
+          and "formatMore" in code_js,
+          "code_blocks.js enforces 6-line wrap-safe layout, localized collapse labels, fade preview & Thinking collapse cleanup")
 
     # 6. Icon asset verification
     expected_icons = {

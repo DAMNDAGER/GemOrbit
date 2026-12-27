@@ -81,4 +81,9 @@
     <string name="downloads_loc_save_as">Save as</string>
     <string name="downloads_still_running">File is still downloading…</string>
     <string name="downloads_file_missing">File not found or already deleted</string>
+    <string name="downloads_status_running_pct">Downloading %1$d%%</string>
+    <string name="img_menu_save">Save image</string>
+    <string name="img_menu_share">Share image</string>
+    <string name="img_menu_copy_url">Copy image link</string>
+    <string name="toast_link_copied">Link copied</string>
 </resources>

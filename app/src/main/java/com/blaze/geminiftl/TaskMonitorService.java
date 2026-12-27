@@ -39,6 +39,7 @@ public class TaskMonitorService extends Service {
     private static final Object STATE_LOCK = new Object();
     private static volatile boolean running = false;
     private static volatile boolean desiredRunning = false;
+    private static volatile boolean monitorVpnOnly = true;
     private static int sessionEpoch = 0;
     private static int pendingAlertId = 0;
     private static Notification pendingAlertNotif = null;
@@ -58,8 +59,11 @@ public class TaskMonitorService extends Service {
     private boolean foregroundAttached = false;
     private final Runnable vpnLostCheckRunnable = () -> {
         if (!running) return;
-        if (!hasActiveVpn(TaskMonitorService.this)) {
-            Log.i(TAG, "[vpnCallback] VPN still disconnected after 3s debounce; stopping monitor");
+        boolean netOk = monitorVpnOnly
+                ? hasActiveVpn(TaskMonitorService.this)
+                : hasUsableNetwork(TaskMonitorService.this);
+        if (!netOk) {
+            Log.i(TAG, "[netCallback] Network/VPN still disconnected after 3s debounce; stopping monitor");
             stopCleanly(false);
         }
     };
@@ -96,15 +100,42 @@ public class TaskMonitorService extends Service {
     }
 
     /**
+     * Pure local check for any active internet-capable network (0ms latency, 0 bytes of traffic).
+     * Allows background monitoring on overseas direct connections and transparent/soft-router proxies.
+     */
+    static boolean hasUsableNetwork(Context context) {
+        if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            Network[] networks = cm.getAllNetworks();
+            for (Network n : networks) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(n);
+                if (caps != null && (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                        || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Exception e) {
+            Log.w(TAG, "[hasUsableNetwork]", e);
+            return false;
+        }
+    }
+
+    /**
      * Starts the foreground service while app is still in foreground (onUserLeaveHint / onPause)
      * to remain 100% compliant with Android 14/15 ForegroundServiceStartNotAllowedException rules.
      */
     static boolean startIfAllowed(Context context) {
-        if (context == null || !hasActiveVpn(context)) return false;
+        if (context == null) return false;
+        boolean vpnActive = hasActiveVpn(context);
+        if (!vpnActive && !hasUsableNetwork(context)) return false;
         final int epoch;
         synchronized (STATE_LOCK) {
             epoch = ++sessionEpoch;
             desiredRunning = true;
+            monitorVpnOnly = vpnActive;
             pendingAlertId = 0;
             pendingAlertNotif = null;
             pendingOldAlertId = 0;
@@ -328,9 +359,9 @@ public class TaskMonitorService extends Service {
             return START_NOT_STICKY;
         }
 
-        boolean vpnOk = hasActiveVpn(this);
-        if (!shouldRun || !vpnOk) {
-            if (shouldRun && !vpnOk) {
+        boolean netOk = monitorVpnOnly ? hasActiveVpn(this) : hasUsableNetwork(this);
+        if (!shouldRun || !netOk) {
+            if (shouldRun && !netOk) {
                 synchronized (STATE_LOCK) {
                     if (intentEpoch == -1 || intentEpoch == sessionEpoch) {
                         running = false;
@@ -366,10 +397,14 @@ public class TaskMonitorService extends Service {
         try {
             connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
             if (connectivityManager == null) return;
-            NetworkRequest req = new NetworkRequest.Builder()
-                    .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
-                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                    .build();
+            NetworkRequest req = monitorVpnOnly
+                    ? new NetworkRequest.Builder()
+                            .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                            .build()
+                    : new NetworkRequest.Builder()
+                            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                            .build();
             vpnCallback = new ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(Network network) {

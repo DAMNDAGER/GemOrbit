@@ -11,6 +11,8 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
@@ -116,12 +118,14 @@ final class OrbitDownloadsDialog {
         final Uri uri;
         final String mime;
         final long sizeBytes;
+        final long downloadedBytes;
 
-        LiveInfo(int status, Uri uri, String mime, long sizeBytes) {
+        LiveInfo(int status, Uri uri, String mime, long sizeBytes, long downloadedBytes) {
             this.status = status;
             this.uri = uri;
             this.mime = mime == null ? "" : mime;
             this.sizeBytes = sizeBytes;
+            this.downloadedBytes = downloadedBytes;
         }
     }
 
@@ -194,11 +198,11 @@ final class OrbitDownloadsDialog {
     static LiveInfo resolveLiveInfo(Context context, DownloadRecord rec) {
         Uri fallbackUri = rec.uri.isEmpty() ? null : Uri.parse(rec.uri);
         if (rec.dmId <= 0 || context == null) {
-            return new LiveInfo(STATUS_DONE, fallbackUri, rec.mime, rec.sizeBytes);
+            return new LiveInfo(STATUS_DONE, fallbackUri, rec.mime, rec.sizeBytes, rec.sizeBytes);
         }
         DownloadManager dm = (DownloadManager) context.getSystemService(Context.DOWNLOAD_SERVICE);
         if (dm == null) {
-            return new LiveInfo(STATUS_DONE, fallbackUri, rec.mime, rec.sizeBytes);
+            return new LiveInfo(STATUS_DONE, fallbackUri, rec.mime, rec.sizeBytes, rec.sizeBytes);
         }
         Cursor cursor = null;
         try {
@@ -222,11 +226,11 @@ final class OrbitDownloadsDialog {
                         dmUri = dm.getUriForDownloadedFile(rec.dmId);
                     } catch (Exception ignored) {
                     }
-                    return new LiveInfo(STATUS_DONE, dmUri != null ? dmUri : fallbackUri, effectiveMime, size);
+                    return new LiveInfo(STATUS_DONE, dmUri != null ? dmUri : fallbackUri, effectiveMime, size, size);
                 } else if (dmStatus == DownloadManager.STATUS_FAILED) {
-                    return new LiveInfo(STATUS_FAILED, null, effectiveMime, size);
+                    return new LiveInfo(STATUS_FAILED, null, effectiveMime, size, soFar);
                 } else {
-                    return new LiveInfo(STATUS_RUNNING, null, effectiveMime, size);
+                    return new LiveInfo(STATUS_RUNNING, null, effectiveMime, total, soFar);
                 }
             }
         } catch (Exception ignored) {
@@ -238,7 +242,7 @@ final class OrbitDownloadsDialog {
                 }
             }
         }
-        return new LiveInfo(STATUS_DONE, fallbackUri, rec.mime, rec.sizeBytes);
+        return new LiveInfo(STATUS_DONE, fallbackUri, rec.mime, rec.sizeBytes, rec.sizeBytes);
     }
 
     static Dialog show(Context context, int pageBgColor, Callbacks cb) {
@@ -318,8 +322,16 @@ final class OrbitDownloadsDialog {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         card.addView(scroll, scrollLp);
 
-        Runnable[] rebuildHolder = new Runnable[1];
+        final Handler refreshHandler = new Handler(Looper.getMainLooper());
+        final Runnable[] rebuildHolder = new Runnable[1];
+        final Runnable[] refreshTickHolder = new Runnable[1];
+        refreshTickHolder[0] = () -> {
+            if (!dialog.isShowing()) return;
+            rebuildHolder[0].run();
+        };
+
         rebuildHolder[0] = () -> {
+            refreshHandler.removeCallbacks(refreshTickHolder[0]);
             listContainer.removeAllViews();
             List<DownloadRecord> records = loadHistory(context);
             clearBtn.setVisibility(records.isEmpty() ? View.GONE : View.VISIBLE);
@@ -335,10 +347,12 @@ final class OrbitDownloadsDialog {
                 return;
             }
 
+            boolean anyRunning = false;
             SimpleDateFormat fmt = new SimpleDateFormat("MM-dd HH:mm", Locale.getDefault());
             for (int i = 0; i < records.size(); i++) {
                 DownloadRecord rec = records.get(i);
                 LiveInfo live = resolveLiveInfo(context, rec);
+                if (live.status == STATUS_RUNNING) anyRunning = true;
 
                 LinearLayout row = new LinearLayout(context);
                 row.setOrientation(LinearLayout.HORIZONTAL);
@@ -360,7 +374,16 @@ final class OrbitDownloadsDialog {
                 StringBuilder meta = new StringBuilder();
                 int metaColor = secondaryText;
                 if (live.status == STATUS_RUNNING) {
-                    meta.append(context.getString(R.string.downloads_status_running));
+                    if (live.sizeBytes > 0 && live.downloadedBytes >= 0) {
+                        int pct = (int) Math.min(100L, (live.downloadedBytes * 100L) / live.sizeBytes);
+                        meta.append(context.getString(R.string.downloads_status_running_pct, pct));
+                    } else if (live.downloadedBytes > 0) {
+                        meta.append(context.getString(R.string.downloads_status_running))
+                                .append(" ")
+                                .append(formatSize(live.downloadedBytes));
+                    } else {
+                        meta.append(context.getString(R.string.downloads_status_running));
+                    }
                     metaColor = accentBlue;
                 } else if (live.status == STATUS_FAILED) {
                     meta.append(context.getString(R.string.downloads_status_failed));
@@ -423,7 +446,20 @@ final class OrbitDownloadsDialog {
                     listContainer.addView(makeDivider(context, density, dividerColor));
                 }
             }
+            if (anyRunning) {
+                refreshHandler.postDelayed(refreshTickHolder[0], 1000L);
+            }
         };
+
+        card.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {}
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {
+                refreshHandler.removeCallbacks(refreshTickHolder[0]);
+            }
+        });
 
         clearBtn.setOnClickListener(v -> {
             clear(context);

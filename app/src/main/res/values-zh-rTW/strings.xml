@@ -80,4 +80,9 @@
     <string name="downloads_loc_save_as">另存新檔</string>
     <string name="downloads_still_running">檔案仍在下載中…</string>
     <string name="downloads_file_missing">找不到檔案，可能已被移動或刪除</string>
+    <string name="downloads_status_running_pct">下載中 %1$d%%</string>
+    <string name="img_menu_save">儲存圖片</string>
+    <string name="img_menu_share">分享圖片</string>
+    <string name="img_menu_copy_url">複製圖片連結</string>
+    <string name="toast_link_copied">連結已複製</string>
 </resources>

@@ -79,6 +79,34 @@
     });
   } catch (e) {}
 
+  // ---- Native clipboard writeText fallback (fixes intermittent WebView NotAllowedError)
+  try {
+    if (navigator.clipboard) {
+      var origWriteText = typeof navigator.clipboard.writeText === 'function'
+        ? navigator.clipboard.writeText.bind(navigator.clipboard)
+        : null;
+      var gemOrbitWriteText = function (text) {
+        var str = String(text == null ? '' : text);
+        if (origWriteText) {
+          return origWriteText(str).catch(function () {
+            post({ type: 'copy_text', tab: tab, text: str });
+          });
+        }
+        post({ type: 'copy_text', tab: tab, text: str });
+        return Promise.resolve();
+      };
+      try {
+        Object.defineProperty(navigator.clipboard, 'writeText', {
+          configurable: true,
+          writable: true,
+          value: gemOrbitWriteText
+        });
+      } catch (e) {
+        navigator.clipboard.writeText = gemOrbitWriteText;
+      }
+    }
+  } catch (e) {}
+
   // ---- Channel B (Gemini): Lightweight DOM state & transition fallback (strictly zero setInterval)
   if (tab !== 'gemini') return;
 

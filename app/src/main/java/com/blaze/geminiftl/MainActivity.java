@@ -14,6 +14,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 package com.blaze.geminiftl;
 
 import static android.webkit.WebView.HitTestResult.IMAGE_TYPE;
+import static android.webkit.WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE;
 
 import android.Manifest;
 import android.animation.Animator;
@@ -24,6 +25,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentCallbacks2;
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -40,6 +42,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Message;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -120,16 +123,13 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private static final String KEY_DEFAULT_START_TAB = "default_start_tab";
     private static final String KEY_SWITCHER_ENABLED = "switcher_enabled";
     private static final String KEY_APP_MODE = "app_mode";
-    private static final String KEY_DOWNLOAD_MODE = "download_mode";
-    private static final String DOWNLOAD_SUBDIR = "GemOrbit";
-
     static final int MODE_DUAL = 0;
     static final int MODE_GEMINI_ONLY = 1;
     static final int MODE_AGY_ONLY = 2;
 
-    static final int DOWNLOAD_MODE_IN_APP = 0;
-    static final int DOWNLOAD_MODE_SAVE_AS = 1;
-    static final int DOWNLOAD_MODE_EXTERNAL = 2;
+    static final int DOWNLOAD_MODE_IN_APP = OrbitDownloadHelper.MODE_IN_APP;
+    static final int DOWNLOAD_MODE_SAVE_AS = OrbitDownloadHelper.MODE_SAVE_AS;
+    static final int DOWNLOAD_MODE_EXTERNAL = OrbitDownloadHelper.MODE_EXTERNAL;
 
     private static final int TAB_GEMINI = 0;
     private static final int TAB_ANTIGRAVITY = 1;
@@ -219,8 +219,8 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private boolean bgAlertsEnabled = false;
     private boolean defaultStartAntigravity = false;
     private int appMode = MODE_DUAL;
-    private int downloadMode = DOWNLOAD_MODE_IN_APP;
     private boolean switcherEnabled = true;
+    private OrbitDownloadHelper downloadHelper;
     private android.widget.PopupWindow activeMiniMenu = null;
     private AlertDialog activeDialog = null;
     private android.app.Dialog activeDownloadsDialog = null;
@@ -395,47 +395,8 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private static final int SAVE_AS_REQUEST_CODE = 3;
     private File captureFile;
     private Uri captureUri;
-    private PendingSaveAs pendingSaveAs;
     private static final int STORAGE_PERMISSION_REQUEST_CODE = 101;
     private static final int NOTIF_PERMISSION_REQUEST_CODE = 102;
-
-    private static final class PendingSaveAs {
-        final File stagedFile;
-        final String httpUrl;
-        final String userAgent;
-        final String referer;
-        final String filename;
-        final String mime;
-
-        private PendingSaveAs(File stagedFile, String httpUrl, String userAgent, String referer, String filename, String mime) {
-            this.stagedFile = stagedFile;
-            this.httpUrl = httpUrl;
-            this.userAgent = userAgent;
-            this.referer = referer;
-            this.filename = filename;
-            this.mime = mime == null ? "" : mime;
-        }
-
-        static PendingSaveAs forStagedFile(File stagedFile, String filename, String mime) {
-            return new PendingSaveAs(stagedFile, null, null, null, filename, mime);
-        }
-
-        static PendingSaveAs forHttp(String url, String ua, String referer, String filename, String mime) {
-            return new PendingSaveAs(null, url, ua, referer, filename, mime);
-        }
-    }
-
-    private static final class SavedDownloadResult {
-        final String filename;
-        final Uri uri;
-        final String location;
-
-        SavedDownloadResult(String filename, Uri uri, String location) {
-            this.filename = filename;
-            this.uri = uri;
-            this.location = location;
-        }
-    }
 
     private android.webkit.PermissionRequest pendingPermissionRequest;
     private String[] pendingBlobDownload;
@@ -483,11 +444,8 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             appMode = legacySwitcher ? MODE_DUAL : (defaultStartAntigravity ? MODE_AGY_ONLY : MODE_GEMINI_ONLY);
         }
         switcherEnabled = (appMode == MODE_DUAL);
-        int savedDlMode = sp.getInt(KEY_DOWNLOAD_MODE, DOWNLOAD_MODE_IN_APP);
-        downloadMode = (savedDlMode == DOWNLOAD_MODE_SAVE_AS || savedDlMode == DOWNLOAD_MODE_EXTERNAL)
-                ? savedDlMode
-                : DOWNLOAD_MODE_IN_APP;
-        cleanupOldDownloadCache();
+        downloadHelper = new OrbitDownloadHelper(this, SAVE_AS_REQUEST_CODE);
+        downloadHelper.cleanupOldDownloadCache();
 
         pageColor = savedBarColor();
         geminiPageColor = pageColor;
@@ -724,13 +682,84 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                     request.grant(request.getResources());
                 }
             }
+
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                if (!isUserGesture || resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport)) {
+                    return false;
+                }
+                final String openerUrl = view != null ? view.getUrl() : null;
+                final WebView transport = new WebView(context);
+                final boolean[] handled = new boolean[]{false};
+                final Runnable cleanup = () -> {
+                    if (!handled[0]) {
+                        handled[0] = true;
+                        try {
+                            transport.stopLoading();
+                            transport.destroy();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                };
+                barHandler.postDelayed(cleanup, 4000L);
+                transport.setWebViewClient(new WebViewClient() {
+                    private boolean routeUrl(String url) {
+                        if (handled[0]) return true;
+                        handled[0] = true;
+                        barHandler.removeCallbacks(cleanup);
+                        barHandler.post(() -> {
+                            try {
+                                transport.stopLoading();
+                                transport.destroy();
+                            } catch (Exception ignored) {
+                            }
+                        });
+                        if (url == null || url.isEmpty()) return true;
+                        if (!OrbitLinkPolicy.isHttpOrHttps(url)) {
+                            handleExternalScheme(url);
+                            return true;
+                        }
+                        if (!isAppOriginUrl(openerUrl) || OrbitLinkPolicy.isInAppUrl(url)) {
+                            if (view != null) view.loadUrl(url);
+                            return true;
+                        }
+                        if (downloadHelper != null) {
+                            downloadHelper.openUrlInDefaultBrowser(url);
+                        }
+                        return true;
+                    }
+
+                    @TargetApi(Build.VERSION_CODES.N)
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                        return routeUrl(req != null && req.getUrl() != null ? req.getUrl().toString() : null);
+                    }
+
+                    @SuppressWarnings("deprecation")
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, String url) {
+                        return routeUrl(url);
+                    }
+                });
+                ((WebView.WebViewTransport) resultMsg.obj).setWebView(transport);
+                resultMsg.sendToTarget();
+                return true;
+            }
         });
 
         wv.setWebViewClient(new WebViewClient() {
             @TargetApi(Build.VERSION_CODES.N)
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return request != null && request.getUrl() != null && handleExternalScheme(request.getUrl().toString());
+                if (request == null || request.getUrl() == null) return false;
+                String targetUrl = request.getUrl().toString();
+                if (handleExternalScheme(targetUrl)) return true;
+                if (request.isForMainFrame()
+                        && OrbitLinkPolicy.shouldOpenExternally(view != null ? view.getUrl() : null, targetUrl, request.hasGesture())) {
+                    if (downloadHelper != null) downloadHelper.openUrlInDefaultBrowser(targetUrl);
+                    return true;
+                }
+                return false;
             }
 
             @SuppressWarnings("deprecation")
@@ -870,7 +899,9 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
 
         wv.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
             if (url.startsWith("data:")) {
-                downloadDataUrl(url, URLUtilCompat.getFilenameFromContentDisposition(contentDisposition), mimetype);
+                if (downloadHelper != null) {
+                    downloadHelper.downloadDataUrl(url, URLUtilCompat.getFilenameFromContentDisposition(contentDisposition), mimetype, false);
+                }
                 return;
             }
             if (url.startsWith("blob:")) {
@@ -879,7 +910,9 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             }
             String filename = URLUtilCompat.getFilenameFromContentDisposition(contentDisposition);
             if (filename == null) filename = URLUtilCompat.guessFileName(url, contentDisposition, mimetype);
-            handleHttpDownload(url, userAgent, filename, mimetype, wv.getUrl());
+            if (downloadHelper != null) {
+                downloadHelper.handleHttpDownload(url, userAgent, filename, mimetype, wv.getUrl());
+            }
         });
 
         // Blob download capture bridge
@@ -958,6 +991,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         settings.setUserAgentString(modUserAgent(settings));
         settings.setJavaScriptEnabled(true);
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
+        settings.setSupportMultipleWindows(true);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setDomStorageEnabled(true);
         settings.setAllowContentAccess(false);
@@ -1382,7 +1416,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                 isIgnoringBatteryOptimizations(),
                 defaultStartAntigravity,
                 appMode,
-                downloadMode,
+                downloadHelper != null ? downloadHelper.getDownloadMode() : DOWNLOAD_MODE_IN_APP,
                 antigravityWebView != null,
                 new OrbitMiniMenu.Callbacks() {
                     @Override
@@ -1479,11 +1513,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     }
 
     private void setDownloadMode(int mode) {
-        if (mode != DOWNLOAD_MODE_IN_APP && mode != DOWNLOAD_MODE_SAVE_AS && mode != DOWNLOAD_MODE_EXTERNAL) return;
-        this.downloadMode = mode;
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                .putInt(KEY_DOWNLOAD_MODE, mode)
-                .apply();
+        if (downloadHelper != null) downloadHelper.setDownloadMode(mode);
     }
 
     private void showDownloadsDialog() {
@@ -1504,7 +1534,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                     Toast.makeText(context, R.string.downloads_file_missing, Toast.LENGTH_SHORT).show();
                     return;
                 }
-                openDownloadedFile(liveInfo.uri, liveInfo.mime, record.name);
+                if (downloadHelper != null) downloadHelper.openDownloadedFile(liveInfo.uri, liveInfo.mime, record.name);
             }
 
             @Override
@@ -1513,12 +1543,12 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                     Toast.makeText(context, R.string.downloads_file_missing, Toast.LENGTH_SHORT).show();
                     return;
                 }
-                shareDownloadedFile(liveInfo.uri, liveInfo.mime, record.name);
+                if (downloadHelper != null) downloadHelper.shareDownloadedFile(liveInfo.uri, liveInfo.mime, record.name);
             }
 
             @Override
             public void onOpenSystemDownloads() {
-                openSystemDownloads();
+                if (downloadHelper != null) downloadHelper.openSystemDownloads();
             }
         });
         if (dlg != null) {
@@ -1643,6 +1673,14 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                     runOnUiThread(() -> requestPermissions(
                             new String[]{Manifest.permission.POST_NOTIFICATIONS},
                             NOTIF_PERMISSION_REQUEST_CODE));
+                }
+                return;
+            }
+
+            if ("copy_text".equals(type)) {
+                String text = obj.optString("text", "");
+                if (text.length() <= 2 * 1024 * 1024) {
+                    runOnUiThread(() -> copyTextToClipboard(text, false));
                 }
                 return;
             }
@@ -1972,74 +2010,17 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         return true;
     }
 
-    private void handleHttpDownload(String url, String userAgent, String filename, String mimetype, String referer) {
-        String mime = cleanMime(mimetype);
-        String safeName = sanitizeDownloadName(filename, mime);
-        if (downloadMode == DOWNLOAD_MODE_EXTERNAL) {
-            openDownloadInExternalBrowser(url);
-            return;
-        }
-        if (downloadMode == DOWNLOAD_MODE_SAVE_AS) {
-            startSaveAsPicker(PendingSaveAs.forHttp(url, userAgent, referer, safeName, mime));
-            return;
-        }
-        enqueueHttpDownload(url, userAgent, safeName, mime, referer);
-    }
-
-    private void openDownloadInExternalBrowser(String url) {
+    private void copyTextToClipboard(String text, boolean showToast) {
         try {
-            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-            intent.addCategory(Intent.CATEGORY_BROWSABLE);
-            intent.setComponent(null);
-            intent.setSelector(null);
-            startActivity(intent);
-        } catch (Exception e) {
-            Log.w(TAG, "[openDownloadInExternalBrowser] " + url, e);
-            Toast.makeText(context, R.string.no_app_for_link, Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private void enqueueHttpDownload(String url, String userAgent, String filename, String mime, String referer) {
-        try {
-            Uri source = Uri.parse(url);
-            Log.d(TAG, "DownloadManager: " + url);
-            DownloadManager.Request request = new DownloadManager.Request(source);
-            String cookie = CookieManager.getInstance().getCookie(url);
-            if (cookie != null) request.addRequestHeader("Cookie", cookie);
-            if (userAgent != null && !userAgent.isEmpty()) request.addRequestHeader("User-Agent", userAgent);
-            request.addRequestHeader("Accept", "text/html, application/xhtml+xml, *" + "/" + "*");
-            request.addRequestHeader("Accept-Language", "en-US,en;q=0.7,he;q=0.3");
-            request.addRequestHeader("Referer", (referer != null && !referer.isEmpty()) ? referer : url);
-            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            String location = "Download/" + DOWNLOAD_SUBDIR;
-            try {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                    File sub = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), DOWNLOAD_SUBDIR);
-                    if (!sub.isDirectory()) sub.mkdirs();
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("GemOrbit", text));
+                if (showToast) {
+                    Toast.makeText(context, R.string.toast_link_copied, Toast.LENGTH_SHORT).show();
                 }
-                request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, DOWNLOAD_SUBDIR + "/" + filename);
-            } catch (Exception subErr) {
-                Log.w(TAG, "[enqueueHttpDownload] subfolder fallback", subErr);
-                location = "Download";
-                request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename);
             }
-            DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-            if (dm == null) throw new IOException("DownloadManager unavailable");
-            long dmId = dm.enqueue(request);
-            long now = System.currentTimeMillis();
-            OrbitDownloadsDialog.record(context, new OrbitDownloadsDialog.DownloadRecord(
-                    "dm_" + dmId + "_" + now,
-                    filename,
-                    mime,
-                    "",
-                    dmId,
-                    -1L,
-                    now,
-                    location
-            ));
-            Toast.makeText(this, getString(R.string.download_started_in_dir, location) + "\n" + filename, Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
-            downloadFailed(e);
+            Log.w(TAG, "[copyTextToClipboard]", e);
         }
     }
 
@@ -2543,7 +2524,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     protected void onDestroy() {
         dismissActiveDialog();
         dismissActiveDownloadsDialog();
-        clearPendingSaveAs();
+        if (downloadHelper != null) downloadHelper.clearPendingSaveAs();
         if (activeMiniMenu != null) {
             try {
                 if (activeMiniMenu.isShowing()) activeMiniMenu.dismiss();
@@ -2990,10 +2971,10 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private void downloadBlob(WebView sourceView, String url, String filename, String mimetype) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             Log.w(TAG, "[downloadBlob] WEB_MESSAGE_LISTENER not supported");
-            downloadFailed(new IOException("WebView too old, update it"));
+            if (downloadHelper != null) downloadHelper.downloadFailed(new IOException("WebView too old, update it"));
             return;
         }
-        if (downloadMode == DOWNLOAD_MODE_IN_APP
+        if ((downloadHelper == null || downloadHelper.getDownloadMode() == DOWNLOAD_MODE_IN_APP)
                 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
                 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             pendingBlobDownload = new String[]{url, filename, mimetype};
@@ -3032,7 +3013,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             frameProxies.put(originKey(String.valueOf(sourceOrigin)), replyProxy);
             return;
         }
-        onBlobReceived(data);
+        if (downloadHelper != null) downloadHelper.onBlobReceived(data);
     }
 
     private static String originKey(String origin) {
@@ -3051,7 +3032,9 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         androidx.webkit.JavaScriptReplyProxy proxy = frameProxies.get(origin);
         if (proxy == null) {
             Log.w(TAG, "[askFrame] no frame for " + url);
-            downloadFailed(new IOException("blob from " + origin + ", frame not reachable"));
+            if (downloadHelper != null) {
+                downloadHelper.downloadFailed(new IOException("blob from " + origin + ", frame not reachable"));
+            }
             return;
         }
         Log.d(TAG, "[askFrame] " + url);
@@ -3060,438 +3043,8 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                     + ",\"name\":" + JSONObject.quote(filename == null ? "" : filename)
                     + ",\"type\":" + JSONObject.quote(mimetype == null ? "" : mimetype) + "}");
         } catch (RuntimeException e) {
-            downloadFailed(e);
+            if (downloadHelper != null) downloadHelper.downloadFailed(e);
         }
-    }
-
-    private void onBlobReceived(String json) {
-        new Thread(() -> {
-            try {
-                JSONObject blob = new JSONObject(json);
-                if (blob.has("error")) throw new IOException(blob.getString("error"));
-                String data = blob.getString("data");
-                byte[] bytes = Base64.decode(data.substring(data.indexOf(',') + 1), Base64.DEFAULT);
-                String type = blob.optString("type");
-                if (type.isEmpty() && data.startsWith("data:")) {
-                    int comma = data.indexOf(',');
-                    int semi = data.indexOf(';');
-                    int end = (semi >= 5 && (comma < 0 || semi < comma)) ? semi : comma;
-                    if (end > 5) type = data.substring(5, end);
-                }
-                saveDownload(bytes, blob.optString("name"), type);
-            } catch (Exception e) {
-                downloadFailed(e);
-            }
-        }).start();
-    }
-
-    private void downloadDataUrl(String url, String filename, String mimetype) {
-        new Thread(() -> {
-            try {
-                int comma = url.indexOf(',');
-                if (comma < 0) throw new IOException("bad data link");
-                String head = url.substring(5, comma);
-                String body = Uri.decode(url.substring(comma + 1));
-                byte[] bytes = head.toLowerCase(Locale.US).contains(";base64")
-                        ? Base64.decode(body, Base64.DEFAULT)
-                        : body.getBytes("UTF-8");
-                String type = mimetype == null || mimetype.isEmpty() ? head.split(";")[0] : mimetype;
-                saveDownload(bytes, filename, type);
-            } catch (Exception e) {
-                downloadFailed(e);
-            }
-        }).start();
-    }
-
-    private static String cleanMime(String mimetype) {
-        if (mimetype == null) return "";
-        int semi = mimetype.indexOf(';');
-        return (semi >= 0 ? mimetype.substring(0, semi) : mimetype).trim().toLowerCase(Locale.US);
-    }
-
-    private void saveDownload(byte[] bytes, String name, String mimetype) throws IOException {
-        String mime = cleanMime(mimetype);
-        String filename = blobFilename(name == null ? "" : name, mime);
-        if (downloadMode == DOWNLOAD_MODE_SAVE_AS) {
-            File staged = writeDownloadCacheFile("stage_" + System.currentTimeMillis() + "_" + filename, bytes);
-            runOnUiThread(() -> startSaveAsPicker(PendingSaveAs.forStagedFile(staged, filename, mime)));
-            return;
-        }
-        if (downloadMode == DOWNLOAD_MODE_EXTERNAL) {
-            File cached = writeDownloadCacheFile(System.currentTimeMillis() + "_" + filename, bytes);
-            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", cached);
-            runOnUiThread(() -> handoffBlobToExternalApp(uri, filename, mime, bytes));
-            return;
-        }
-        saveBytesInApp(bytes, filename, mime);
-    }
-
-    private void saveBytesInApp(byte[] bytes, String filename, String mime) throws IOException {
-        SavedDownloadResult saved;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                saved = saveToMediaStore(bytes, filename, mime);
-            } catch (IOException | RuntimeException e) {
-                Log.w(TAG, "[saveDownload] retrying without MIME type", e);
-                saved = saveToMediaStore(bytes, filename, "");
-            }
-        } else {
-            saved = saveToDownloadsDir(bytes, filename, mime);
-        }
-        long now = System.currentTimeMillis();
-        OrbitDownloadsDialog.record(context, new OrbitDownloadsDialog.DownloadRecord(
-                "blob_" + now + "_" + saved.filename.hashCode(),
-                saved.filename,
-                mime,
-                saved.uri != null ? saved.uri.toString() : "",
-                -1L,
-                bytes.length,
-                now,
-                saved.location
-        ));
-        NotificationHelper.postDownloadCompleteNotification(context, saved.filename, saved.uri, mime, saved.location);
-        final String msg = getString(R.string.download_saved_in_dir, saved.location) + "\n" + saved.filename;
-        runOnUiThread(() -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show());
-    }
-
-    private void handoffBlobToExternalApp(Uri fileUri, String filename, String mime, byte[] fallbackBytes) {
-        String effectiveMime = mime.isEmpty() ? "*/*" : mime;
-        try {
-            Intent viewIntent = new Intent(Intent.ACTION_VIEW);
-            viewIntent.setDataAndType(fileUri, effectiveMime);
-            viewIntent.setClipData(ClipData.newRawUri(filename, fileUri));
-            viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(viewIntent);
-            return;
-        } catch (Exception ignored) {
-        }
-        try {
-            Intent share = new Intent(Intent.ACTION_SEND);
-            share.setType(effectiveMime);
-            share.putExtra(Intent.EXTRA_STREAM, fileUri);
-            share.setClipData(ClipData.newRawUri(filename, fileUri));
-            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(Intent.createChooser(share, filename));
-            return;
-        } catch (Exception ignored) {
-        }
-        // Final safety net: never lose the user's file if no external app can open/share it
-        new Thread(() -> {
-            try {
-                saveBytesInApp(fallbackBytes, filename, mime);
-            } catch (Exception e) {
-                downloadFailed(e);
-            }
-        }).start();
-    }
-
-    private void startSaveAsPicker(PendingSaveAs task) {
-        clearPendingSaveAs();
-        pendingSaveAs = task;
-        try {
-            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType(task.mime.isEmpty() ? "*/*" : task.mime);
-            intent.putExtra(Intent.EXTRA_TITLE, task.filename);
-            startActivityForResult(intent, SAVE_AS_REQUEST_CODE);
-        } catch (Exception e) {
-            Log.w(TAG, "[startSaveAsPicker] failed", e);
-            clearPendingSaveAs();
-            downloadFailed(e);
-        }
-    }
-
-    private void clearPendingSaveAs() {
-        PendingSaveAs prev = pendingSaveAs;
-        pendingSaveAs = null;
-        if (prev != null && prev.stagedFile != null && prev.stagedFile.exists()) {
-            //noinspection ResultOfMethodCallIgnored
-            prev.stagedFile.delete();
-        }
-    }
-
-    private void completeSaveAs(PendingSaveAs task, Uri destUri) {
-        try {
-            getContentResolver().takePersistableUriPermission(destUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        } catch (Exception ignored) {
-        }
-        new Thread(() -> {
-            long writtenBytes = -1L;
-            try {
-                if (task.stagedFile != null) {
-                    writtenBytes = copyFileToUri(task.stagedFile, destUri);
-                } else if (task.httpUrl != null) {
-                    writtenBytes = streamHttpToUri(task.httpUrl, task.userAgent, task.referer, destUri);
-                }
-                String displayName = queryDisplayName(destUri, task.filename);
-                long now = System.currentTimeMillis();
-                OrbitDownloadsDialog.record(context, new OrbitDownloadsDialog.DownloadRecord(
-                        "saf_" + now + "_" + displayName.hashCode(),
-                        displayName,
-                        task.mime,
-                        destUri.toString(),
-                        -1L,
-                        writtenBytes,
-                        now,
-                        getString(R.string.downloads_loc_save_as)
-                ));
-                runOnUiThread(() -> Toast.makeText(
-                        context,
-                        getString(R.string.download_saved_custom) + "\n" + displayName,
-                        Toast.LENGTH_SHORT
-                ).show());
-            } catch (Exception e) {
-                try {
-                    DocumentsContract.deleteDocument(getContentResolver(), destUri);
-                } catch (Exception ignored) {
-                }
-                downloadFailed(e);
-            } finally {
-                if (task.stagedFile != null && task.stagedFile.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    task.stagedFile.delete();
-                }
-            }
-        }).start();
-    }
-
-    private long copyFileToUri(File src, Uri destUri) throws IOException {
-        long total = 0L;
-        try (InputStream in = new FileInputStream(src);
-             OutputStream out = getContentResolver().openOutputStream(destUri)) {
-            if (out == null) throw new IOException("Cannot open destination URI");
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = in.read(buf)) >= 0) {
-                out.write(buf, 0, n);
-                total += n;
-            }
-        }
-        return total;
-    }
-
-    private long streamHttpToUri(String startUrl, String userAgent, String referer, Uri destUri) throws IOException {
-        String currentUrl = startUrl;
-        HttpURLConnection conn = null;
-        try {
-            for (int hop = 0; hop < 6; hop++) {
-                URL u = new URL(currentUrl);
-                conn = (HttpURLConnection) u.openConnection();
-                conn.setInstanceFollowRedirects(false);
-                conn.setConnectTimeout(20_000);
-                conn.setReadTimeout(60_000);
-                String cookie = CookieManager.getInstance().getCookie(currentUrl);
-                if (cookie != null) conn.setRequestProperty("Cookie", cookie);
-                if (userAgent != null && !userAgent.isEmpty()) conn.setRequestProperty("User-Agent", userAgent);
-                conn.setRequestProperty("Referer", (referer != null && !referer.isEmpty()) ? referer : currentUrl);
-                int code = conn.getResponseCode();
-                if (code == HttpURLConnection.HTTP_MOVED_PERM || code == HttpURLConnection.HTTP_MOVED_TEMP
-                        || code == HttpURLConnection.HTTP_SEE_OTHER || code == 307 || code == 308) {
-                    String loc = conn.getHeaderField("Location");
-                    conn.disconnect();
-                    conn = null;
-                    if (loc == null || loc.isEmpty()) throw new IOException("Empty redirect location");
-                    currentUrl = new URL(u, loc).toString();
-                    continue;
-                }
-                if (code < 200 || code >= 300) {
-                    throw new IOException("HTTP " + code);
-                }
-                long total = 0L;
-                try (InputStream in = conn.getInputStream();
-                     OutputStream out = getContentResolver().openOutputStream(destUri)) {
-                    if (out == null) throw new IOException("Cannot open destination URI");
-                    byte[] buf = new byte[16384];
-                    int n;
-                    while ((n = in.read(buf)) >= 0) {
-                        out.write(buf, 0, n);
-                        total += n;
-                    }
-                }
-                return total;
-            }
-            throw new IOException("Too many redirects");
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-    }
-
-    private String queryDisplayName(Uri uri, String fallback) {
-        Cursor cursor = null;
-        try {
-            cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
-            if (cursor != null && cursor.moveToFirst()) {
-                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                if (idx >= 0) {
-                    String name = cursor.getString(idx);
-                    if (name != null && !name.trim().isEmpty()) return name.trim();
-                }
-            }
-        } catch (Exception ignored) {
-        } finally {
-            if (cursor != null) {
-                try {
-                    cursor.close();
-                } catch (Exception ignored) {
-                }
-            }
-        }
-        return fallback;
-    }
-
-    private File writeDownloadCacheFile(String filename, byte[] bytes) throws IOException {
-        File dir = new File(getCacheDir(), "downloads");
-        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create download cache dir");
-        String safe = filename.replaceAll("[/\\\\:\\p{Cntrl}]", "_").replace("..", "_");
-        File outFile = new File(dir, safe);
-        try (FileOutputStream out = new FileOutputStream(outFile)) {
-            out.write(bytes);
-        }
-        return outFile;
-    }
-
-    private void cleanupOldDownloadCache() {
-        new Thread(() -> {
-            try {
-                File dir = new File(getCacheDir(), "downloads");
-                File[] files = dir.listFiles();
-                if (files == null) return;
-                long cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L;
-                for (File f : files) {
-                    if (f.isFile() && f.lastModified() < cutoff) {
-                        //noinspection ResultOfMethodCallIgnored
-                        f.delete();
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-        }).start();
-    }
-
-    private void openDownloadedFile(Uri uri, String mime, String filename) {
-        String effectiveMime = (mime == null || mime.trim().isEmpty()) ? "*/*" : mime.trim();
-        try {
-            Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(uri, effectiveMime);
-            intent.setClipData(ClipData.newRawUri(filename, uri));
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
-            return;
-        } catch (Exception ignored) {
-        }
-        if (!"*/*".equals(effectiveMime)) {
-            try {
-                Intent fallback = new Intent(Intent.ACTION_VIEW);
-                fallback.setDataAndType(uri, "*/*");
-                fallback.setClipData(ClipData.newRawUri(filename, uri));
-                fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(Intent.createChooser(fallback, filename));
-                return;
-            } catch (Exception ignored) {
-            }
-        }
-        shareDownloadedFile(uri, effectiveMime, filename);
-    }
-
-    private void shareDownloadedFile(Uri uri, String mime, String filename) {
-        String effectiveMime = (mime == null || mime.trim().isEmpty()) ? "*/*" : mime.trim();
-        try {
-            Intent share = new Intent(Intent.ACTION_SEND);
-            share.setType(effectiveMime);
-            share.putExtra(Intent.EXTRA_STREAM, uri);
-            share.setClipData(ClipData.newRawUri(filename, uri));
-            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(Intent.createChooser(share, filename));
-        } catch (Exception e) {
-            Log.w(TAG, "[shareDownloadedFile] failed", e);
-            Toast.makeText(context, R.string.no_app_for_link, Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private void openSystemDownloads() {
-        try {
-            Intent intent = new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
-        } catch (Exception e) {
-            Log.w(TAG, "[openSystemDownloads] failed", e);
-            Toast.makeText(context, R.string.no_app_for_link, Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private static String sanitizeDownloadName(String name, String mimetype) {
-        if (name == null) name = "";
-        name = name.replaceAll("[/\\\\:\\p{Cntrl}]", "_").replace("..", "_").trim();
-        return blobFilename(name, mimetype);
-    }
-
-    private void downloadFailed(Throwable e) {
-        Log.e(TAG, "[download] failed", e);
-        String reason = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
-        if (reason.length() > 90) reason = reason.substring(0, 90);
-        final String text = getString(R.string.download_failed) + ": " + reason;
-        runOnUiThread(() -> Toast.makeText(context, text, Toast.LENGTH_LONG).show());
-    }
-
-    private static String blobFilename(String name, String mimetype) {
-        name = name.replaceAll("[/\\\\:]", "_");
-        if (name.isEmpty() || name.startsWith(".")) {
-            name = "GemOrbit_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
-        }
-        String extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimetype);
-        if (extension == null && "image/svg+xml".equals(mimetype)) extension = "svg";
-        if (extension != null && !name.contains(".")) name += "." + extension;
-        return name;
-    }
-
-    @TargetApi(Build.VERSION_CODES.Q)
-    private SavedDownloadResult saveToMediaStore(byte[] bytes, String filename, String mimetype) throws IOException {
-        ContentResolver resolver = getContentResolver();
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
-        if (!mimetype.isEmpty()) values.put(MediaStore.Downloads.MIME_TYPE, mimetype);
-        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + DOWNLOAD_SUBDIR);
-        values.put(MediaStore.Downloads.IS_PENDING, 1);
-        Uri item = resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
-        if (item == null) throw new IOException("MediaStore insert failed for " + filename);
-        try (OutputStream out = resolver.openOutputStream(item)) {
-            if (out == null) throw new IOException("Cannot open " + item);
-            out.write(bytes);
-        } catch (IOException e) {
-            resolver.delete(item, null, null);
-            throw e;
-        }
-        values.clear();
-        values.put(MediaStore.Downloads.IS_PENDING, 0);
-        resolver.update(item, values, null, null);
-        return new SavedDownloadResult(queryDisplayName(item, filename), item, "Download/" + DOWNLOAD_SUBDIR);
-    }
-
-    private SavedDownloadResult saveToDownloadsDir(byte[] bytes, String filename, String mimetype) throws IOException {
-        File root = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        File dir = new File(root, DOWNLOAD_SUBDIR);
-        String location = "Download/" + DOWNLOAD_SUBDIR;
-        if (!dir.isDirectory() && !dir.mkdirs()) {
-            dir = root;
-            location = "Download";
-            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create " + dir);
-        }
-        int dot = filename.lastIndexOf('.');
-        String base = dot > 0 ? filename.substring(0, dot) : filename;
-        String extension = dot > 0 ? filename.substring(dot) : "";
-        File file = new File(dir, filename);
-        for (int i = 1; file.exists(); i++) file = new File(dir, base + " (" + i + ")" + extension);
-        try (FileOutputStream out = new FileOutputStream(file)) {
-            out.write(bytes);
-        }
-        MediaScannerConnection.scanFile(context, new String[]{file.getAbsolutePath()},
-                mimetype.isEmpty() ? null : new String[]{mimetype}, null);
-        Uri contentUri = null;
-        try {
-            contentUri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", file);
-        } catch (Exception ignored) {
-        }
-        return new SavedDownloadResult(file.getName(), contentUri, location);
     }
 
     @Override
@@ -3512,15 +3065,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             if (result == null && file != null) file.delete();
             finishUpload(result);
         } else if (requestCode == SAVE_AS_REQUEST_CODE) {
-            PendingSaveAs task = pendingSaveAs;
-            pendingSaveAs = null;
-            if (task == null) return;
-            if (resultCode == RESULT_OK && intent != null && intent.getData() != null) {
-                completeSaveAs(task, intent.getData());
-            } else if (task.stagedFile != null && task.stagedFile.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                task.stagedFile.delete();
-            }
+            if (downloadHelper != null) downloadHelper.handleSaveAsResult(resultCode, intent);
         }
     }
 
@@ -3633,15 +3178,74 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         WebView target = (v instanceof WebView) ? (WebView) v : activeWebView();
         if (target == null) return;
         WebView.HitTestResult result = target.getHitTestResult();
-        if (result.getExtra() != null && result.getType() == IMAGE_TYPE) {
-            String url = result.getExtra();
-            if (url.startsWith("blob:")) {
-                downloadBlob(target, url, null, null);
-                return;
-            }
-            String filename = URLUtil.guessFileName(url, null, "image/jpeg");
-            String ua = target.getSettings().getUserAgentString();
-            handleHttpDownload(url, ua, filename, "image/jpeg", target.getUrl());
+        int type = result.getType();
+        if (result.getExtra() != null && (type == IMAGE_TYPE || type == SRC_IMAGE_ANCHOR_TYPE)) {
+            showImageActionDialog(target, result.getExtra());
+        }
+    }
+
+    private void showImageActionDialog(WebView target, String url) {
+        if (url == null || url.isEmpty() || isFinishing() || isDestroyed()) return;
+        dismissActiveDialog();
+        boolean isHttp = OrbitLinkPolicy.isHttpOrHttps(url);
+        CharSequence[] items = isHttp
+                ? new CharSequence[]{
+                        getString(R.string.img_menu_save),
+                        getString(R.string.img_menu_share),
+                        getString(R.string.img_menu_copy_url)
+                }
+                : new CharSequence[]{
+                        getString(R.string.img_menu_save),
+                        getString(R.string.img_menu_share)
+                };
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setItems(items, (dialog, which) -> {
+                    if (which == 0) {
+                        saveImageFromUrl(target, url);
+                    } else if (which == 1) {
+                        shareImageFromUrl(target, url);
+                    } else if (which == 2 && isHttp) {
+                        copyTextToClipboard(url, true);
+                    }
+                })
+                .create();
+        dlg.setOnDismissListener(d -> {
+            if (activeDialog == d) activeDialog = null;
+        });
+        activeDialog = dlg;
+        dlg.show();
+    }
+
+    private void saveImageFromUrl(WebView target, String url) {
+        if (url.startsWith("data:")) {
+            if (downloadHelper != null) downloadHelper.downloadDataUrl(url, null, null, false);
+            return;
+        }
+        if (url.startsWith("blob:")) {
+            downloadBlob(target, url, null, null);
+            return;
+        }
+        String filename = URLUtil.guessFileName(url, null, "image/jpeg");
+        String ua = target.getSettings().getUserAgentString();
+        if (downloadHelper != null) {
+            downloadHelper.handleHttpDownload(url, ua, filename, "image/jpeg", target.getUrl());
+        }
+    }
+
+    private void shareImageFromUrl(WebView target, String url) {
+        if (url.startsWith("data:")) {
+            if (downloadHelper != null) downloadHelper.downloadDataUrl(url, null, null, true);
+            return;
+        }
+        if (url.startsWith("blob:")) {
+            if (downloadHelper != null) downloadHelper.armNextBlobShare();
+            downloadBlob(target, url, null, null);
+            return;
+        }
+        String filename = URLUtil.guessFileName(url, null, "image/jpeg");
+        String ua = target.getSettings().getUserAgentString();
+        if (downloadHelper != null) {
+            downloadHelper.shareHttpImage(url, ua, filename, "image/jpeg", target.getUrl());
         }
     }
 

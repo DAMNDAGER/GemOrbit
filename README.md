@@ -29,37 +29,47 @@
 
 ## English
 
-**GemOrbit** (renamed in-place from `Gemini-Lite-Pro`) is a lightweight, open-source, privacy-first Android client uniting **Google Gemini** (`gemini.google.com`) and **Google Antigravity** (`antigravity.google.com`) under **GPL-3.0**.
+**GemOrbit** (renamed in-place from `Gemini-Lite-Pro`) is a lightweight, open-source, zero-third-party-SDK Android client uniting **Google Gemini** (`gemini.google.com`) and **Google Antigravity** (`antigravity.google.com`) under **GPL-3.0**.
 
-### Key Highlights (v2.0.0)
+### Key Highlights (v2.0.12)
 
 - **Zero GMS & Isolated Sandbox Login:**
   - Works on any Android 5.0+ device, including domestic ROMs (HyperOS, ColorOS, OriginOS, etc.) and de-Googled devices (GrapheneOS, LineageOS without GApps).
   - Strictly preserves native WebView identity — zero UA/Client Hints spoofing and zero script injection on `accounts.google.com`.
-- **Elastic Dual-WebView Architecture:**
-  - **Single-Core Cold Start:** Only initializes `Gemini` at launch; `Antigravity` is lazily instantiated on first switch with shared native `CookieManager` sessions.
-  - **Magnetic Edge Switcher Pill:** Zero vertical screen cost, auto-tucks and adapts to OLED light/dark surfaces, supports drag-to-dock with API 29+ `setSystemGestureExclusionRects()` so it never conflicts with edge-swipe back, and exposes a long-press menu + launcher shortcut.
-  - **Smart Idle Reclamation:** Automatically lowers background renderer priority and destroys idle `Antigravity` instances after 4 minutes (or `onTrimMemory` when `BACKGROUND_IDLE`), reclaiming ~100–150MB while never killing active tasks.
+- **Elastic Dual-WebView & 3-Way Running Modes:**
+  - **Dual / Gemini-Only / AGY-Only Modes:** Switch freely in Quick Settings. Single-engine modes completely destroy the unused WebView to save memory, hide the floating switcher, and subtly integrate GemOrbit Quick Settings into the web app's Settings menu (plus a launcher shortcut).
+  - **Focus-Morph Floating Switcher & Launch Animation:** Zero vertical screen cost, OLED light/dark adaptive, drag-to-dock with API 29+ `setSystemGestureExclusionRects()` so it never conflicts with edge-swipe back. Tap to switch in 0ms; long-press to open the native OLED-adaptive **Quick Settings** card.
+  - **Direct `/remote` Jump & Smart Idle Reclamation:** Signed-in Antigravity sessions open `/remote` directly. Idle background Antigravity instances are automatically reclaimed after 15 minutes (or on real low-memory trims when idle) while never killing active tasks or live Remote Control sessions.
 - **Low-Data Background Task Alerts (No FCM, Swipe-to-Kill):**
-  - **Zero-Polling Dual Channel:** Origin-restricted `window.Notification` bridge + throttled background DOM transition fallback with deduplication & cooldown; tapping any alert switches directly to the target tab.
-  - **On-Demand Foreground Service (`specialUse`):** Only runs while backgrounded with active tasks and stops immediately on returning to foreground, on task removal (`stopWithTask="true"`, `START_NOT_STICKY`, `onTaskRemoved()`), or when local `TRANSPORT_VPN` disconnects (0ms, 0 traffic). Zero boot receivers or background schedulers.
+  - **Zero-Polling Dual Channel:** Strict origin-isolated `window.Notification` bridge (including verified `antigravity.static.usercontent.goog` subframes) + throttled DOM/WebRTC/Web Lock state tracking with 0ms send-intent capture. Tapping any alert opens the target tab directly.
+  - **On-Demand Foreground Service (`specialUse`) & Adaptive Network Gatekeeper:** Only runs while backgrounded with active tasks and stops immediately on returning to foreground, on task removal (`stopWithTask="true"`, `START_NOT_STICKY`, `onTaskRemoved()`), or on disconnect (monitors local `TRANSPORT_VPN` when started with VPN, or general connectivity on transparent/soft-router proxies and direct connections — 0ms, 0 traffic). Zero boot receivers, WorkManager, JobScheduler, or AlarmManager.
+- **Flexible Download Modes, Built-In Downloads Viewer & Smart Media/Links:**
+  - **3 Download Modes (Configurable in Quick Settings):**
+    - **In-app (Default):** Saves HTTP and `blob:`/`data:` files cleanly into `Download/GemOrbit/` with clickable completion notifications.
+    - **Save as:** Uses Android's native Storage Access Framework (`ACTION_CREATE_DOCUMENT`) to pick destination folder & filename while preserving session cookies and per-app proxy routing.
+    - **Default Browser:** Opens `http(s)` downloads directly in your system default browser; automatically captures `blob:`/`data:` files and hands them off via `FileProvider`.
+  - **Built-In "My Downloads" Viewer:** Accessible right from Quick Settings (`Downloads ›`), displaying `Download/GemOrbit/` path, live download progress & status, one-tap open/share, and direct jump to System Downloads.
+  - **External Links & Long-Press Image Actions:** Third-party links (including `target="_blank"`) open directly in your system default browser without displacing active chats while keeping Google sign-in/OAuth flows safely in-app. Long-pressing images offers Save, Share, and Copy Link (with full `data:`/`blob:`/`http` support).
+- **Clean Native-Like Reading Experience:**
+  - Silent app-promo banner cleaner (`clean_promos.js`), native clipboard write fallback (fixes intermittent WebView copy failures), Material 3 sidebar pull-to-refresh, math-aware Quote Chip, localized dark/light 6-line collapsible code blocks with fullscreen view, and 120Hz-throttled status bar color sync.
 - **Seamless In-Place Upgrade:**
-  - Keeps `applicationId "com.blaze.geminiftl.pro"` and fixed CI release signing key so upgrading from `v1.0.10` preserves all cookies.
+  - Keeps `applicationId "com.blaze.geminiftl.pro"` and fixed CI release signing key so upgrading preserves all existing cookies and preferences.
 
-### Minimal Permissions (8 Total)
+### Minimal Permissions (9 Total)
 
 - `INTERNET`: Load Gemini and Antigravity web apps
 - `WRITE_EXTERNAL_STORAGE` (`maxSdkVersion="28"`): Save Blob files on Android 9 and below
 - `RECORD_AUDIO` / `MODIFY_AUDIO_SETTINGS`: Web voice input
-- `POST_NOTIFICATIONS`: Android 13+ task alert notifications (requested lazily on demand)
+- `POST_NOTIFICATIONS`: Android 13+ task alert & download notifications (requested lazily on demand)
 - `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE`: On-demand background task monitoring (Android 14/15/16)
-- `ACCESS_NETWORK_STATE`: Local-only `TRANSPORT_VPN` disconnect listener while backgrounded
+- `ACCESS_NETWORK_STATE`: Local-only `TRANSPORT_VPN` / connectivity disconnect listener while backgrounded
+- `WAKE_LOCK`: Bounded partial wake lock strictly held while `TaskMonitorService` monitors an active background task
 
 ### Download & Usage
 
-1. Download the latest `GemOrbit-v2.0.0.apk` from [Releases](https://github.com/DAMNDAGER/GemOrbit/releases) and install directly.
+1. Download the latest `GemOrbit-v*.apk` from [Releases](https://github.com/DAMNDAGER/GemOrbit/releases) and install directly.
 2. If you use per-app proxy routing (e.g., FlClash), select **`GemOrbit` (`com.blaze.geminiftl.pro`)**.
-3. **Tap** the magnetic edge pill to switch between `Gemini` and `Antigravity`; **drag** vertically to reposition; **long-press** to toggle background task alerts, release `Antigravity` memory, or refresh the current page.
+3. **Tap** the floating switcher to switch between `Gemini` and `Antigravity`; **drag** vertically to reposition; **long-press** to open **Quick Settings** (background alerts, battery policy, default launch tab, Dual/Gemini-only/AGY-only mode, download mode, **My Downloads**, and memory release). You can also long-press the launcher icon for direct **Antigravity**, **Settings**, or **Reload** shortcuts.
 
 ### Cloud Build & Signing (GitHub Actions)
 

@@ -10,6 +10,14 @@
   const BACK_D = 'M15 18l-6-6 6-6';
   const MONO = '"JetBrains Mono","Fira Code","Cascadia Code",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace';
   const SANS = 'ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
+  const LANG = (navigator.language || '').toLowerCase();
+  const IS_ZH_TW = LANG.startsWith('zh-tw') || LANG.startsWith('zh-hk') || LANG.startsWith('zh-hant');
+  const IS_ZH = !IS_ZH_TW && LANG.startsWith('zh');
+  const L_BACK = (IS_ZH || IS_ZH_TW) ? '返回' : 'Back';
+  const L_FULL = IS_ZH_TW ? '全螢幕' : (IS_ZH ? '全屏' : 'Fullscreen');
+  const formatMore = (n) => IS_ZH_TW
+    ? ('展開剩餘 ' + n + ' 行')
+    : (IS_ZH ? ('展开剩余 ' + n + ' 行') : ('Show ' + n + ' more line' + (n === 1 ? '' : 's')));
 
   const css = `
 :root{
@@ -300,8 +308,8 @@ code-block .hljs-deletion{color:var(--ftl-del)!important;background:var(--ftl-de
       x = document.createElement('button');
       x.type = 'button';
       x.className = 'ftl-x';
-      x.title = 'Back';
-      x.setAttribute('aria-label', 'Back');
+      x.title = L_BACK;
+      x.setAttribute('aria-label', L_BACK);
       x.appendChild(icon(BACK_D));
       x.addEventListener('click', (e) => {
         e.preventDefault();
@@ -316,8 +324,8 @@ code-block .hljs-deletion{color:var(--ftl-del)!important;background:var(--ftl-de
       btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'ftl-collapse-btn';
-      btn.title = 'Fullscreen';
-      btn.setAttribute('aria-label', 'Fullscreen');
+      btn.title = L_FULL;
+      btn.setAttribute('aria-label', L_FULL);
       btn.appendChild(icon(FS_D));
       btn.addEventListener('click', (e) => {
         e.preventDefault();
@@ -382,7 +390,7 @@ code-block .hljs-deletion{color:var(--ftl-del)!important;background:var(--ftl-de
     }
 
     const hidden = lines - LINES;
-    const label = 'Show ' + hidden + ' more line' + (hidden === 1 ? '' : 's');
+    const label = formatMore(hidden);
     const span = more.firstChild;
     if (hidden > 0 && span.textContent !== label) span.textContent = label;
   };
