@@ -38,6 +38,7 @@ import java.net.URL;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArraySet;
 
 /**
  * Unified download & media handoff engine for GemOrbit:
@@ -104,6 +105,12 @@ final class OrbitDownloadHelper {
     private int downloadMode = MODE_IN_APP;
     private PendingSaveAs pendingSaveAs;
     private volatile long pendingBlobShareUntilMs = 0L;
+    private final CopyOnWriteArraySet<HttpURLConnection> activeConnections = new CopyOnWriteArraySet<>();
+    private final VpnGuard.Listener vpnAbortListener = active -> {
+        if (!active && !activeConnections.isEmpty()) {
+            abortActiveHttpTransfers();
+        }
+    };
 
     OrbitDownloadHelper(Activity activity, int saveAsRequestCode) {
         this.activity = activity;
@@ -113,6 +120,27 @@ final class OrbitDownloadHelper {
         this.downloadMode = (savedMode == MODE_SAVE_AS || savedMode == MODE_EXTERNAL)
                 ? savedMode
                 : MODE_IN_APP;
+        VpnGuard.addListener(vpnAbortListener);
+    }
+
+    void release() {
+        VpnGuard.removeListener(vpnAbortListener);
+        clearPendingSaveAs();
+        abortActiveHttpTransfers();
+    }
+
+    private void abortActiveHttpTransfers() {
+        if (activeConnections.isEmpty()) return;
+        final HttpURLConnection[] snapshot = activeConnections.toArray(new HttpURLConnection[0]);
+        activeConnections.clear();
+        new Thread(() -> {
+            for (HttpURLConnection conn : snapshot) {
+                try {
+                    if (conn != null) conn.disconnect();
+                } catch (Exception ignored) {
+                }
+            }
+        }, "gemorbit-dl-abort").start();
     }
 
     int getDownloadMode() {
@@ -225,7 +253,7 @@ final class OrbitDownloadHelper {
                     }
                     String cleanedDetected = cleanMime(detected);
                     if (!cleanedDetected.isEmpty()) effectiveMime = cleanedDetected;
-                    finalizeMediaStoreDownload(item);
+                    finalizeMediaStoreDownload(item, mime, cleanedDetected);
                     pendingMediaUri = null;
                     saved = new SavedDownloadResult(queryDisplayName(item, filename), item, "Download/" + DOWNLOAD_SUBDIR);
                 } else {
@@ -331,6 +359,10 @@ final class OrbitDownloadHelper {
     }
 
     void shareHttpImage(String url, String userAgent, String filename, String mimetype, String referer) {
+        if (!VpnGuard.refreshSync(activity)) {
+            Toast.makeText(activity, R.string.vpn_not_detected_toast, Toast.LENGTH_SHORT).show();
+            return;
+        }
         String mime = cleanMime(mimetype);
         String safeName = sanitizeDownloadName(filename, mime.isEmpty() ? "image/jpeg" : mime);
         new Thread(() -> {
@@ -561,6 +593,8 @@ final class OrbitDownloadHelper {
                 if (!VpnGuard.isVpnActive()) throw new IOException("VPN Required");
                 URL u = new URL(currentUrl);
                 conn = (HttpURLConnection) u.openConnection();
+                activeConnections.add(conn);
+                if (!VpnGuard.isVpnActive()) throw new IOException("VPN Required");
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(20_000);
                 conn.setReadTimeout(60_000);
@@ -572,6 +606,7 @@ final class OrbitDownloadHelper {
                 if (code == HttpURLConnection.HTTP_MOVED_PERM || code == HttpURLConnection.HTTP_MOVED_TEMP
                         || code == HttpURLConnection.HTTP_SEE_OTHER || code == 307 || code == 308) {
                     String loc = conn.getHeaderField("Location");
+                    activeConnections.remove(conn);
                     conn.disconnect();
                     conn = null;
                     if (loc == null || loc.isEmpty()) throw new IOException("Empty redirect location");
@@ -605,7 +640,10 @@ final class OrbitDownloadHelper {
             }
             throw new IOException("Too many redirects");
         } finally {
-            if (conn != null) conn.disconnect();
+            if (conn != null) {
+                activeConnections.remove(conn);
+                conn.disconnect();
+            }
         }
     }
 
@@ -743,10 +781,20 @@ final class OrbitDownloadHelper {
     }
 
     @TargetApi(Build.VERSION_CODES.Q)
-    private void finalizeMediaStoreDownload(Uri item) {
+    private void finalizeMediaStoreDownload(Uri item, String initialMime, String detectedMime) {
         ContentValues values = new ContentValues();
         values.put(MediaStore.Downloads.IS_PENDING, 0);
-        activity.getContentResolver().update(item, values, null, null);
+        if (detectedMime != null && !detectedMime.isEmpty()
+                && !"application/octet-stream".equals(detectedMime)
+                && !detectedMime.equals(initialMime)) {
+            values.put(MediaStore.Downloads.MIME_TYPE, detectedMime);
+        }
+        try {
+            activity.getContentResolver().update(item, values, null, null);
+        } catch (Exception e) {
+            values.remove(MediaStore.Downloads.MIME_TYPE);
+            activity.getContentResolver().update(item, values, null, null);
+        }
     }
 
     @TargetApi(Build.VERSION_CODES.Q)

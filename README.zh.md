@@ -31,7 +31,7 @@
 
 **GemOrbit**（原 `Gemini-Lite-Pro` 在 GitHub 原地升级更名）是一款轻量、开源、零第三方 SDK 的 Android 客户端，将 **Google Gemini** 与 **Google Antigravity** 融合于同一套原生 WebView 登录态中，遵循 **GPL-3.0** 协议。
 
-### 核心特性（v2.0.14）
+### 核心特性（v2.0.15）
 
 - **🛡️ 零 GMS 依赖、独立沙盒登录与零直连漏包（VPN Kill-Switch）**
   - 适配任意 Android 5.0+ 设备，对国产系统（澎湃 OS、ColorOS、OriginOS 等）与去谷歌（De-Googled）设备开箱即用。

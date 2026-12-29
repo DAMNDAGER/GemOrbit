@@ -60,8 +60,8 @@ def main():
     # 1. Gradle identity & version
     gradle = read_text("app/build.gradle")
     check('applicationId "com.blaze.geminiftl.pro"' in gradle, "applicationId preserved as com.blaze.geminiftl.pro")
-    check("versionCode 20014" in gradle, "versionCode bumped to 20014")
-    check('versionName "2.0.14"' in gradle, 'versionName bumped to "2.0.14"')
+    check("versionCode 20015" in gradle, "versionCode bumped to 20015")
+    check('versionName "2.0.15"' in gradle, 'versionName bumped to "2.0.15"')
     check("signingConfigs.ci" in gradle, "fixed CI signingConfig preserved")
 
     # 2. Rebranding check
@@ -167,8 +167,8 @@ def main():
           "VpnGuard binds strictly to app default route, tracks process-wide timers, and guards ServiceWorkerController")
     dl_helper_code = strip_comments(read_text("app/src/main/java/com/blaze/geminiftl/OrbitDownloadHelper.java"))
     check("DownloadManager.Request" not in dl_helper_code and "downloadHttpInApp(" in dl_helper_code
-          and "VpnGuard.isVpnActive()" in dl_helper_code,
-          "OrbitDownloadHelper runs in-process VPN-routed HTTP downloads (zero DownloadManager split-tunnel leak)")
+          and "VpnGuard.isVpnActive()" in dl_helper_code and "abortActiveHttpTransfers()" in dl_helper_code,
+          "OrbitDownloadHelper runs in-process VPN-routed HTTP downloads with 0ms disconnect abort")
     check("triggerZeroMsVpnKillSwitch()" in main_code and "VpnGuard.blockIfNoVpn(" in main_code
           and "onGeolocationPermissionsShowPrompt(" in main_code and "loadUrlGuarded(" in main_code,
           "MainActivity enforces Zero-Leak VPN Kill-Switch, hard loadUrl gate, 403 intercept & geolocation block")

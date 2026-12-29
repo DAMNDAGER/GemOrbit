@@ -31,7 +31,7 @@
 
 **GemOrbit** (renamed in-place from `Gemini-Lite-Pro`) is a lightweight, open-source, zero-third-party-SDK Android client uniting **Google Gemini** (`gemini.google.com`) and **Google Antigravity** (`antigravity.google.com`) under **GPL-3.0**.
 
-### Key Highlights (v2.0.14)
+### Key Highlights (v2.0.15)
 
 - **Zero GMS, Isolated Sandbox Login & Zero-Leak VPN Kill-Switch:**
   - Works on any Android 5.0+ device, including domestic ROMs (HyperOS, ColorOS, OriginOS, etc.) and de-Googled devices (GrapheneOS, LineageOS without GApps).

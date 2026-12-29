@@ -422,7 +422,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private static final int NOTIF_PERMISSION_REQUEST_CODE = 102;
 
     private android.webkit.PermissionRequest pendingPermissionRequest;
-    private String[] pendingBlobDownload;
+    private Runnable pendingStorageAction;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -985,8 +985,12 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
 
         wv.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
             if (url.startsWith("data:")) {
+                String fn = URLUtilCompat.getFilenameFromContentDisposition(contentDisposition);
+                if (!ensureLegacyStoragePermission(() -> {
+                    if (downloadHelper != null) downloadHelper.downloadDataUrl(url, fn, mimetype, false);
+                })) return;
                 if (downloadHelper != null) {
-                    downloadHelper.downloadDataUrl(url, URLUtilCompat.getFilenameFromContentDisposition(contentDisposition), mimetype, false);
+                    downloadHelper.downloadDataUrl(url, fn, mimetype, false);
                 }
                 return;
             }
@@ -996,8 +1000,13 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             }
             String filename = URLUtilCompat.getFilenameFromContentDisposition(contentDisposition);
             if (filename == null) filename = URLUtilCompat.guessFileName(url, contentDisposition, mimetype);
+            final String finalFilename = filename;
+            final String referer = wv.getUrl();
+            if (!ensureLegacyStoragePermission(() -> {
+                if (downloadHelper != null) downloadHelper.handleHttpDownload(url, userAgent, finalFilename, mimetype, referer);
+            })) return;
             if (downloadHelper != null) {
-                downloadHelper.handleHttpDownload(url, userAgent, filename, mimetype, wv.getUrl());
+                downloadHelper.handleHttpDownload(url, userAgent, finalFilename, mimetype, referer);
             }
         });
 
@@ -2851,7 +2860,8 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     protected void onDestroy() {
         dismissActiveDialog();
         dismissActiveDownloadsDialog();
-        if (downloadHelper != null) downloadHelper.clearPendingSaveAs();
+        pendingStorageAction = null;
+        if (downloadHelper != null) downloadHelper.release();
         if (activeMiniMenu != null) {
             try {
                 if (activeMiniMenu.isShowing()) activeMiniMenu.dismiss();
@@ -3311,17 +3321,26 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         return GeminiApp.getAsset(this, name);
     }
 
+    private boolean ensureLegacyStoragePermission(Runnable retryAction) {
+        if (downloadHelper != null && downloadHelper.getDownloadMode() != DOWNLOAD_MODE_IN_APP) {
+            return true;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            pendingStorageAction = retryAction;
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, STORAGE_PERMISSION_REQUEST_CODE);
+            return false;
+        }
+        return true;
+    }
+
     private void downloadBlob(WebView sourceView, String url, String filename, String mimetype) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             Log.w(TAG, "[downloadBlob] WEB_MESSAGE_LISTENER not supported");
             if (downloadHelper != null) downloadHelper.downloadFailed(new IOException("WebView too old, update it"));
             return;
         }
-        if ((downloadHelper == null || downloadHelper.getDownloadMode() == DOWNLOAD_MODE_IN_APP)
-                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
-                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-            pendingBlobDownload = new String[]{url, filename, mimetype};
-            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, STORAGE_PERMISSION_REQUEST_CODE);
+        if (!ensureLegacyStoragePermission(() -> downloadBlob(activeWebView(), url, filename, mimetype))) {
             return;
         }
         boolean isPrimaryOriginBlob = url.startsWith("blob:" + GEMINI_ORIGIN + "/")
@@ -3561,6 +3580,9 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
 
     private void saveImageFromUrl(WebView target, String url) {
         if (url.startsWith("data:")) {
+            if (!ensureLegacyStoragePermission(() -> {
+                if (downloadHelper != null) downloadHelper.downloadDataUrl(url, null, null, false);
+            })) return;
             if (downloadHelper != null) downloadHelper.downloadDataUrl(url, null, null, false);
             return;
         }
@@ -3568,10 +3590,14 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             downloadBlob(target, url, null, null);
             return;
         }
-        String filename = URLUtil.guessFileName(url, null, "image/jpeg");
-        String ua = target.getSettings().getUserAgentString();
+        final String filename = URLUtil.guessFileName(url, null, "image/jpeg");
+        final String ua = target.getSettings().getUserAgentString();
+        final String referer = target.getUrl();
+        if (!ensureLegacyStoragePermission(() -> {
+            if (downloadHelper != null) downloadHelper.handleHttpDownload(url, ua, filename, "image/jpeg", referer);
+        })) return;
         if (downloadHelper != null) {
-            downloadHelper.handleHttpDownload(url, ua, filename, "image/jpeg", target.getUrl());
+            downloadHelper.handleHttpDownload(url, ua, filename, "image/jpeg", referer);
         }
     }
 
@@ -3613,9 +3639,9 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             }
         }
         if (requestCode == STORAGE_PERMISSION_REQUEST_CODE) {
-            String[] download = pendingBlobDownload;
-            pendingBlobDownload = null;
-            if (granted && download != null) downloadBlob(activeWebView(), download[0], download[1], download[2]);
+            Runnable action = pendingStorageAction;
+            pendingStorageAction = null;
+            if (granted && action != null) action.run();
             else Toast.makeText(context, R.string.download_failed, Toast.LENGTH_SHORT).show();
         }
         if (requestCode == NOTIF_PERMISSION_REQUEST_CODE) {
