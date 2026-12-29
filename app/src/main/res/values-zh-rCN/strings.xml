@@ -1,7 +1,5 @@
 <resources>
     <string name="error_copy">请手动选择并复制文本</string>
-    <string name="download">下载开始：</string>
-    <string name="download_saved">已保存到下载：</string>
     <string name="download_failed">下载失败</string>
     <string name="no_app_for_link">找不到可打开此链接的应用</string>
     <string name="mic_permission_denied">麦克风权限被拒绝</string>
@@ -21,10 +19,6 @@
     <string name="notif_channel_monitor_desc">后台存在活跃任务时显示的低优先级静音状态栏提示</string>
     <string name="notif_monitor_title">GemOrbit · 任务进行中</string>
     <string name="notif_permission_denied">未授予通知权限，后台任务提醒已关闭</string>
-    <string name="menu_bg_alerts_on">后台任务提醒：已开启（按需）</string>
-    <string name="menu_bg_alerts_off">后台任务提醒：已关闭</string>
-    <string name="menu_battery_unrestricted">省电策略：受限（点击设为无限制）</string>
-    <string name="menu_reclaim_ag">立即释放 Antigravity 内存</string>
     <string name="menu_reload_current">刷新当前页面</string>
     <string name="toast_ag_reclaimed">已释放 Antigravity，退回单核省内存模式</string>
     <string name="toast_bg_alerts_enabled">已开启后台提醒（澎湃OS建议将省电策略设为“无限制”以防后台冻结）</string>

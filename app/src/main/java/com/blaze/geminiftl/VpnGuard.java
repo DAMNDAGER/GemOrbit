@@ -14,6 +14,7 @@ import android.webkit.ServiceWorkerClient;
 import android.webkit.ServiceWorkerController;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
+import android.webkit.WebView;
 
 import java.io.ByteArrayInputStream;
 import java.util.Collections;
@@ -40,6 +41,7 @@ final class VpnGuard {
     private static volatile boolean isVpnActive = false;
     private static volatile boolean initialized = false;
     private static volatile boolean swGuardInstalled = false;
+    private static volatile boolean webViewTimersPaused = false;
     private static Context appContext;
     private static ConnectivityManager.NetworkCallback defaultCallback;
 
@@ -47,6 +49,32 @@ final class VpnGuard {
 
     static boolean isVpnActive() {
         return isVpnActive;
+    }
+
+    static boolean areWebViewTimersPaused() {
+        return webViewTimersPaused;
+    }
+
+    static synchronized void pauseWebViewTimers(WebView host) {
+        if (host != null && !webViewTimersPaused) {
+            try {
+                host.pauseTimers();
+                webViewTimersPaused = true;
+            } catch (Exception e) {
+                Log.w(TAG, "[pauseWebViewTimers]", e);
+            }
+        }
+    }
+
+    static synchronized void resumeWebViewTimersIfPaused(WebView host) {
+        if (host != null && webViewTimersPaused) {
+            try {
+                host.resumeTimers();
+                webViewTimersPaused = false;
+            } catch (Exception e) {
+                Log.w(TAG, "[resumeWebViewTimersIfPaused]", e);
+            }
+        }
     }
 
     static void addListener(Listener listener) {

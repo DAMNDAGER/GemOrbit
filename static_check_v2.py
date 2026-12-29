@@ -60,8 +60,8 @@ def main():
     # 1. Gradle identity & version
     gradle = read_text("app/build.gradle")
     check('applicationId "com.blaze.geminiftl.pro"' in gradle, "applicationId preserved as com.blaze.geminiftl.pro")
-    check("versionCode 20013" in gradle, "versionCode bumped to 20013")
-    check('versionName "2.0.13"' in gradle, 'versionName bumped to "2.0.13"')
+    check("versionCode 20014" in gradle, "versionCode bumped to 20014")
+    check('versionName "2.0.14"' in gradle, 'versionName bumped to "2.0.14"')
     check("signingConfigs.ci" in gradle, "fixed CI signingConfig preserved")
 
     # 2. Rebranding check
@@ -162,8 +162,13 @@ def main():
     vpn_guard_code = strip_comments(read_text("app/src/main/java/com/blaze/geminiftl/VpnGuard.java"))
     check("getActiveNetwork()" in vpn_guard_code and "registerDefaultNetworkCallback(" in vpn_guard_code
           and "TRANSPORT_VPN" in vpn_guard_code and "getAllNetworks(" not in vpn_guard_code
-          and "ServiceWorkerController" in vpn_guard_code and "VPN Required" in vpn_guard_code,
-          "VpnGuard binds strictly to app default route (getActiveNetwork + registerDefaultNetworkCallback) and guards ServiceWorkerController")
+          and "ServiceWorkerController" in vpn_guard_code and "VPN Required" in vpn_guard_code
+          and "pauseWebViewTimers(" in vpn_guard_code and "resumeWebViewTimersIfPaused(" in vpn_guard_code,
+          "VpnGuard binds strictly to app default route, tracks process-wide timers, and guards ServiceWorkerController")
+    dl_helper_code = strip_comments(read_text("app/src/main/java/com/blaze/geminiftl/OrbitDownloadHelper.java"))
+    check("DownloadManager.Request" not in dl_helper_code and "downloadHttpInApp(" in dl_helper_code
+          and "VpnGuard.isVpnActive()" in dl_helper_code,
+          "OrbitDownloadHelper runs in-process VPN-routed HTTP downloads (zero DownloadManager split-tunnel leak)")
     check("triggerZeroMsVpnKillSwitch()" in main_code and "VpnGuard.blockIfNoVpn(" in main_code
           and "onGeolocationPermissionsShowPrompt(" in main_code and "loadUrlGuarded(" in main_code,
           "MainActivity enforces Zero-Leak VPN Kill-Switch, hard loadUrl gate, 403 intercept & geolocation block")

@@ -1,7 +1,5 @@
 <resources>
     <string name="error_copy">請手動選取並複製文字</string>
-    <string name="download">下載開始了：</string>
-    <string name="download_saved">已儲存至下載：</string>
     <string name="download_failed">下載失敗</string>
     <string name="no_app_for_link">找不到可開啟此連結的應用程式</string>
     <string name="mic_permission_denied">麥克風權限遭拒</string>
@@ -21,10 +19,6 @@
     <string name="notif_channel_monitor_desc">背景存在活躍任務時顯示的低優先級靜音狀態列提示</string>
     <string name="notif_monitor_title">GemOrbit · 任務進行中</string>
     <string name="notif_permission_denied">未授予通知權限，背景任務提醒已關閉</string>
-    <string name="menu_bg_alerts_on">背景任務提醒：已開啟（按需）</string>
-    <string name="menu_bg_alerts_off">背景任務提醒：已關閉</string>
-    <string name="menu_battery_unrestricted">省電策略：受限（點擊設為無限制）</string>
-    <string name="menu_reclaim_ag">立即釋放 Antigravity 記憶體</string>
     <string name="menu_reload_current">重新整理目前頁面</string>
     <string name="toast_ag_reclaimed">已釋放 Antigravity，退回單核省記憶體模式</string>
     <string name="toast_bg_alerts_enabled">已開啟背景提醒（建議將省電策略設為「無限制」以防背景凍結）</string>

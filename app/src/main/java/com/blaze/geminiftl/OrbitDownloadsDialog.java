@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Lightweight native OLED-adaptive dialog showing GemOrbit's download history,
@@ -48,6 +49,8 @@ final class OrbitDownloadsDialog {
     static final int STATUS_DONE = 0;
     static final int STATUS_RUNNING = 1;
     static final int STATUS_FAILED = 2;
+
+    private static final ConcurrentHashMap<String, LiveInfo> IN_APP_LIVE = new ConcurrentHashMap<>();
 
     static final class DownloadRecord {
         final String id;
@@ -147,6 +150,48 @@ final class OrbitDownloadsDialog {
         saveHistory(context, list);
     }
 
+    static void updateInAppProgress(String id, int status, long downloadedBytes, long totalBytes, Uri uri, String mime) {
+        if (id == null || id.isEmpty()) return;
+        IN_APP_LIVE.put(id, new LiveInfo(status, uri, mime, totalBytes, downloadedBytes));
+    }
+
+    static void clearInAppProgress(String id) {
+        if (id != null) IN_APP_LIVE.remove(id);
+    }
+
+    static synchronized void updateRecordCompletion(
+            Context context,
+            String id,
+            String finalName,
+            String mime,
+            Uri uri,
+            long sizeBytes,
+            String location
+    ) {
+        if (context == null || id == null) return;
+        IN_APP_LIVE.remove(id);
+        List<DownloadRecord> list = loadHistory(context);
+        boolean changed = false;
+        for (int i = 0; i < list.size(); i++) {
+            DownloadRecord old = list.get(i);
+            if (id.equals(old.id)) {
+                list.set(i, new DownloadRecord(
+                        old.id,
+                        (finalName != null && !finalName.isEmpty()) ? finalName : old.name,
+                        (mime != null && !mime.isEmpty()) ? mime : old.mime,
+                        uri != null ? uri.toString() : old.uri,
+                        -1L,
+                        sizeBytes >= 0 ? sizeBytes : old.sizeBytes,
+                        old.timestampMs,
+                        (location != null && !location.isEmpty()) ? location : old.location
+                ));
+                changed = true;
+                break;
+            }
+        }
+        if (changed) saveHistory(context, list);
+    }
+
     static synchronized List<DownloadRecord> loadHistory(Context context) {
         List<DownloadRecord> out = new ArrayList<>();
         if (context == null) return out;
@@ -165,6 +210,7 @@ final class OrbitDownloadsDialog {
 
     static synchronized void remove(Context context, String id) {
         if (context == null || id == null) return;
+        IN_APP_LIVE.remove(id);
         List<DownloadRecord> list = loadHistory(context);
         boolean changed = false;
         for (int i = list.size() - 1; i >= 0; i--) {
@@ -178,6 +224,7 @@ final class OrbitDownloadsDialog {
 
     static synchronized void clear(Context context) {
         if (context == null) return;
+        IN_APP_LIVE.clear();
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .remove(KEY_DOWNLOAD_HISTORY)
@@ -196,8 +243,15 @@ final class OrbitDownloadsDialog {
     }
 
     static LiveInfo resolveLiveInfo(Context context, DownloadRecord rec) {
+        LiveInfo inAppLive = rec.id != null ? IN_APP_LIVE.get(rec.id) : null;
+        if (inAppLive != null) {
+            return inAppLive;
+        }
         Uri fallbackUri = rec.uri.isEmpty() ? null : Uri.parse(rec.uri);
         if (rec.dmId <= 0 || context == null) {
+            if (fallbackUri == null && rec.id != null && rec.id.startsWith("http_")) {
+                return new LiveInfo(STATUS_FAILED, null, rec.mime, rec.sizeBytes, 0L);
+            }
             return new LiveInfo(STATUS_DONE, fallbackUri, rec.mime, rec.sizeBytes, rec.sizeBytes);
         }
         DownloadManager dm = (DownloadManager) context.getSystemService(Context.DOWNLOAD_SERVICE);

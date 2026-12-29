@@ -136,7 +136,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private static final long AG_IDLE_RECLAIM_MS = 15 * 60 * 1000L; // 15 minutes idle auto-reclaim
     private static final long AG_LOW_MEM_MIN_IDLE_MS = 3 * 60 * 1000L; // Avoid reclaiming on transient low-mem trims
     private static final long SEND_PENDING_GRACE_MS = 12_000L; // Short grace window for instant swipe-home after Send
-    private static final long VPN_BG_EXIT_MS = 5_000L; // 5s zero-traffic background reconnect window before safe exit
+    private static final long VPN_BG_EXIT_MS = 12_000L; // 12s zero-traffic background reconnect window before safe exit
     private static final long SPLASH_FALLBACK_TIMEOUT_MS = 10_000L; // Safety cap while waiting for Gemini DOM readiness
     private static final long SPLASH_READY_POLL_MS = 180L;
 
@@ -230,7 +230,6 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
     private boolean backgroundMonitorArmed = false;
     private boolean agBgGraceActive = false;
     private boolean vpnBlocked = false;
-    private boolean vpnTimersPaused = false;
     private boolean initialLoadDeferred = false;
     private boolean initialStartAg = false;
     private boolean geminiInterruptedBeforeLoad = false;
@@ -522,7 +521,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
                     barSampling = false;
                 }
                 if (orbitSwitcher != null) {
-                    orbitSwitcher.setTemporarilyHidden(imeVisible);
+                    orbitSwitcher.setTemporarilyHidden(imeVisible || vpnBlocked);
                 }
             }
             int bottomInset = Math.max(sys.bottom, ime.bottom);
@@ -563,6 +562,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             showVpnBlockedOverlay();
             return;
         }
+        VpnGuard.resumeWebViewTimersIfPaused(chatWebView != null ? chatWebView : antigravityWebView);
         launchInitialTab(startAg);
         if (getIntent() != null && ACTION_OPEN_SETTINGS.equals(getIntent().getAction())) {
             barHandler.postDelayed(() -> showSwitcherMenu(null), 350L);
@@ -1572,6 +1572,17 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         if (orbitSwitcher != null) {
             orbitSwitcher.setSwitcherEnabled(switcherEnabled);
         }
+        if (!VpnGuard.refreshSync(this)) {
+            if (mode == MODE_GEMINI_ONLY) {
+                reclaimAntigravityWebView(false);
+            } else if (mode == MODE_AGY_ONLY) {
+                reclaimGeminiWebView();
+            }
+            initialLoadDeferred = true;
+            initialStartAg = (mode == MODE_AGY_ONLY);
+            triggerZeroMsVpnKillSwitch();
+            return;
+        }
         if (mode == MODE_GEMINI_ONLY) {
             switchToTab(TAB_GEMINI, false);
             reclaimAntigravityWebView(false);
@@ -2397,6 +2408,8 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
      * in foreground or starts a 5s zero-traffic reconnect observation window in background.
      */
     private void triggerZeroMsVpnKillSwitch() {
+        boolean alreadyBlockedInFg = vpnBlocked && isForeground
+                && statusOverlay != null && statusOverlay.getVisibility() == View.VISIBLE;
         vpnBlocked = true;
         backgroundMonitorArmed = false;
         agBgGraceActive = false;
@@ -2413,15 +2426,18 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         TaskMonitorService.stopImmediately(this);
 
         if (loadingProgress != null) loadingProgress.setVisibility(View.GONE);
-        dismissSplash(false);
-        dismissActiveDialog();
-        dismissActiveDownloadsDialog();
-        if (activeMiniMenu != null) {
-            try {
-                if (activeMiniMenu.isShowing()) activeMiniMenu.dismiss();
-            } catch (Exception ignored) {
+        if (orbitSwitcher != null) orbitSwitcher.setTemporarilyHidden(true);
+        if (!alreadyBlockedInFg) {
+            dismissSplash(false);
+            dismissActiveDialog();
+            dismissActiveDownloadsDialog();
+            if (activeMiniMenu != null) {
+                try {
+                    if (activeMiniMenu.isShowing()) activeMiniMenu.dismiss();
+                } catch (Exception ignored) {
+                }
+                activeMiniMenu = null;
             }
-            activeMiniMenu = null;
         }
 
         if (chatWebView != null) {
@@ -2441,14 +2457,13 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             antigravityWebView.onPause();
         }
         WebView timerHost = chatWebView != null ? chatWebView : antigravityWebView;
-        if (timerHost != null && !vpnTimersPaused) {
-            timerHost.pauseTimers();
-            vpnTimersPaused = true;
-        }
+        VpnGuard.pauseWebViewTimers(timerHost);
 
         if (isForeground) {
             barHandler.removeCallbacks(vpnBgExitRunnable);
-            showVpnBlockedOverlay();
+            if (!alreadyBlockedInFg) {
+                showVpnBlockedOverlay();
+            }
         } else {
             barHandler.removeCallbacks(vpnBgExitRunnable);
             barHandler.postDelayed(vpnBgExitRunnable, VPN_BG_EXIT_MS);
@@ -2457,17 +2472,13 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
 
     private void onVpnRestored() {
         barHandler.removeCallbacks(vpnBgExitRunnable);
-        if (!vpnBlocked && !vpnTimersPaused) return;
+        if (!vpnBlocked && !VpnGuard.areWebViewTimersPaused()) return;
         vpnBlocked = false;
         if (statusOverlay != null) statusOverlay.setVisibility(View.GONE);
+        if (orbitSwitcher != null) orbitSwitcher.setTemporarilyHidden(imeVisible);
 
-        if (vpnTimersPaused) {
-            WebView timerHost = chatWebView != null ? chatWebView : antigravityWebView;
-            if (timerHost != null) {
-                timerHost.resumeTimers();
-            }
-            vpnTimersPaused = false;
-        }
+        WebView timerHost = chatWebView != null ? chatWebView : antigravityWebView;
+        VpnGuard.resumeWebViewTimersIfPaused(timerHost);
 
         if (!isForeground) {
             return;
@@ -2476,6 +2487,13 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         if (initialLoadDeferred) {
             initialLoadDeferred = false;
             launchInitialTab(initialStartAg);
+            return;
+        }
+
+        if (activeWebView() == null
+                || (appMode == MODE_AGY_ONLY && activeTab != TAB_ANTIGRAVITY)
+                || (appMode == MODE_GEMINI_ONLY && activeTab != TAB_GEMINI)) {
+            switchToTab(appMode == MODE_AGY_ONLY ? TAB_ANTIGRAVITY : TAB_GEMINI, false);
             return;
         }
 
@@ -2624,7 +2642,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             triggerZeroMsVpnKillSwitch();
             return;
         }
-        if (vpnBlocked || vpnTimersPaused) {
+        if (vpnBlocked || VpnGuard.areWebViewTimersPaused()) {
             onVpnRestored();
             return;
         }
@@ -2675,7 +2693,7 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             triggerZeroMsVpnKillSwitch();
             return;
         }
-        if (vpnBlocked || vpnTimersPaused) {
+        if (vpnBlocked || VpnGuard.areWebViewTimersPaused()) {
             onVpnRestored();
             return;
         }
@@ -2868,6 +2886,9 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
             }
             backInvokedCallback = null;
         }
+        if (VpnGuard.isVpnActive()) {
+            VpnGuard.resumeWebViewTimersIfPaused(chatWebView != null ? chatWebView : antigravityWebView);
+        }
         reclaimAntigravityWebView(false);
         if (chatWebView != null) {
             if (webViewHost != null) webViewHost.removeView(chatWebView);
@@ -2885,6 +2906,13 @@ public class MainActivity extends Activity implements TaskMonitorService.Callbac
         super.onNewIntent(intent);
         setIntent(intent);
         if (intent == null) return;
+        if (!VpnGuard.refreshSync(this)) {
+            triggerZeroMsVpnKillSwitch();
+            return;
+        }
+        if (vpnBlocked || VpnGuard.areWebViewTimersPaused()) {
+            onVpnRestored();
+        }
         if (ACTION_RELOAD.equals(intent.getAction())) {
             reloadActiveWebView();
             return;

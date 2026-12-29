@@ -31,12 +31,12 @@
 
 **GemOrbit**（原 `Gemini-Lite-Pro` 在 GitHub 原地升级更名）是一款轻量、开源、零第三方 SDK 的 Android 客户端，将 **Google Gemini** 与 **Google Antigravity** 融合于同一套原生 WebView 登录态中，遵循 **GPL-3.0** 协议。
 
-### 核心特性（v2.0.13）
+### 核心特性（v2.0.14）
 
 - **🛡️ 零 GMS 依赖、独立沙盒登录与零直连漏包（VPN Kill-Switch）**
   - 适配任意 Android 5.0+ 设备，对国产系统（澎湃 OS、ColorOS、OriginOS 等）与去谷歌（De-Googled）设备开箱即用。
   - 严禁伪造桌面 UA / 篡改 Client Hints，严禁向 `accounts.google.com` 注入任何脚本，零定位权限并无条件拒绝浏览器地理定位请求。
-  - **零直连漏包（`VpnGuard`）**：严格绑定**本应用默认路由**（`getActiveNetwork()` + `registerDefaultNetworkCallback` 校验 `TRANSPORT_VPN`，分应用代理漏勾本 App 也能精准拦截）；无 VPN 严禁冷启动/懒加载 `loadUrl()`，断连 **0ms 急刹**（`stopLoading` + `onPause` + `pauseTimers` + `WebViewClient` & `ServiceWorkerController` 底层 403 硬拦截），后台断连 5 秒零流量观察窗未恢复自动安全退出进程。
+  - **零直连漏包（`VpnGuard`）**：严格绑定**本应用默认路由**（`getActiveNetwork()` + `registerDefaultNetworkCallback` 校验 `TRANSPORT_VPN`，分应用代理漏勾本 App 也能精准拦截）；无 VPN 严禁冷启动/懒加载 `loadUrl()`，断连 **0ms 急刹**（`stopLoading` + `onPause` + 进程级 `pauseTimers` + `WebViewClient` & `ServiceWorkerController` 底层 403 硬拦截），后台断连 12 秒零流量观察窗未恢复自动安全退出进程。
 - **⚡ 弹性双 WebView 与三档运行模式**
   - **双端 / 仅 Gemini / 仅 AGY 三档运行模式**：可在快捷设置中随时切换。单端模式会彻底释放另一端 WebView 内存并隐藏悬浮球，同时把 GemOrbit 快捷设置淡蓝色融入对应网页的「设置」菜单中，亦可通过长按桌面图标直达。
   - **聚焦形变悬浮切换器 & 原生快捷设置**：0dp 垂直占用、自动半收折、深浅色 OLED 自适应、支持上下拖动与 Android 15 / 澎湃 OS 侧滑手势排除区（`setSystemGestureExclusionRects`）；单击 0ms 秒切，长按弹出原生快捷设置卡片（可配置后台提醒、省电策略、默认启动页、运行模式、下载方式与手动释放内存）。
@@ -47,7 +47,7 @@
   - **0ms 本地 VPN 守门**：通过 `VpnGuard` 纯本地监听本应用默认路由 `TRANSPORT_VPN`（0ms、0 流量），VPN 断开瞬间立即停止保活并冻结全部 WebView，杜绝任何直连漏包。
 - **📥 三档下载方式、内置「我的下载」与外链/图片增强**
   - **快捷设置内独立配置下载方式**（设好即生效，无需每次确认）：
-    - **应用内（默认）**：HTTP 与 `blob:`/`data:` 文件统一归档至 **`Download/GemOrbit/`**，下载完成后推送可点击直接打开的通知。
+    - **应用内（默认）**：HTTP(S) 与 `blob:`/`data:` 全部在 GemOrbit 本进程内流式下载（绝不把 Google Cookie 交给系统 `DownloadManager` 进程绕过分应用代理），统一归档至 **`Download/GemOrbit/`**，支持实时进度与可点击直接打开的通知。
     - **另存为**：通过系统原生文件选择器（SAF `ACTION_CREATE_DOCUMENT`）自选保存位置，全程保留应用内登录 Cookie 与分应用代理。
     - **默认浏览器**：`http(s)` 链接直接交由系统默认浏览器打开下载；`blob:`/`data:` 自动在应用内抓取缓存并通过 `FileProvider` 转交外部应用打开。
   - **内置「我的下载」面板**：点击快捷设置中的 **`查看下载 ›`** 即可查看应用内下载记录、明确看到 `Download/GemOrbit/` 保存目录、实时刷新下载进度与状态，支持单击打开、快捷分享以及一键跳转系统下载管理。

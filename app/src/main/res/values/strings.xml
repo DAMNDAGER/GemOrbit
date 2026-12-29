@@ -1,8 +1,6 @@
 <resources>
     <string name="app_name" translatable="false">GemOrbit</string>
     <string name="error_copy">Please select and copy text manually</string>
-    <string name="download">Download started:</string>
-    <string name="download_saved">Saved to Downloads:</string>
     <string name="download_failed">Download failed</string>
     <string name="no_app_for_link">No app found to open this link</string>
     <string name="mic_permission_denied">Microphone permission denied</string>
@@ -22,10 +20,6 @@
     <string name="notif_channel_monitor_desc">Silent status indicator while monitoring active background tasks</string>
     <string name="notif_monitor_title">GemOrbit · Task running</string>
     <string name="notif_permission_denied">Notification permission denied; background alerts disabled</string>
-    <string name="menu_bg_alerts_on">Background task alerts: ON</string>
-    <string name="menu_bg_alerts_off">Background task alerts: OFF</string>
-    <string name="menu_battery_unrestricted">Battery: Restricted (set Unrestricted)</string>
-    <string name="menu_reclaim_ag">Release Antigravity memory</string>
     <string name="menu_reload_current">Reload current page</string>
     <string name="toast_ag_reclaimed">Antigravity released (single-core mode)</string>
     <string name="toast_bg_alerts_enabled">Background alerts ON (set Battery to Unrestricted on HyperOS/MIUI for reliable delivery)</string>

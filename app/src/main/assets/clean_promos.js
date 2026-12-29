@@ -224,7 +224,8 @@
         continue;
       }
 
-      if (text.length > 0 || label.length > 0 || href.length > 0) {
+      if (text.length > 0 || label.length > 0 || href.length > 0
+          || (el.childElementCount > 0 && el.querySelector('svg,mat-icon,img'))) {
         if (seenNodes) seenNodes.add(el);
       }
     }

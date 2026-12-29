@@ -31,12 +31,12 @@
 
 **GemOrbit** (renamed in-place from `Gemini-Lite-Pro`) is a lightweight, open-source, zero-third-party-SDK Android client uniting **Google Gemini** (`gemini.google.com`) and **Google Antigravity** (`antigravity.google.com`) under **GPL-3.0**.
 
-### Key Highlights (v2.0.13)
+### Key Highlights (v2.0.14)
 
 - **Zero GMS, Isolated Sandbox Login & Zero-Leak VPN Kill-Switch:**
   - Works on any Android 5.0+ device, including domestic ROMs (HyperOS, ColorOS, OriginOS, etc.) and de-Googled devices (GrapheneOS, LineageOS without GApps).
   - Strictly preserves native WebView identity — zero UA/Client Hints spoofing, zero script injection on `accounts.google.com`, zero location permissions, and hard-blocked WebView geolocation prompts.
-  - **Zero-Leak VPN Kill-Switch (`VpnGuard`):** Strictly binds to *this app's* active default route (`getActiveNetwork()` + `registerDefaultNetworkCallback` checking `TRANSPORT_VPN`, catching split-tunnel exclusions). Blocks cold-start and lazy-tab `loadUrl()` before VPN is active, triggers a **0ms kill-switch** (`stopLoading()` + `onPause()` + `pauseTimers()` + empty `403` interception across `WebViewClient` & `ServiceWorkerController`) on disconnect, and exits safely after a 5s zero-traffic background reconnect window.
+  - **Zero-Leak VPN Kill-Switch (`VpnGuard`):** Strictly binds to *this app's* active default route (`getActiveNetwork()` + `registerDefaultNetworkCallback` checking `TRANSPORT_VPN`, catching split-tunnel exclusions). Blocks cold-start and lazy-tab `loadUrl()` before VPN is active, triggers a **0ms kill-switch** (`stopLoading()` + `onPause()` + process-wide `pauseTimers()` + empty `403` interception across `WebViewClient` & `ServiceWorkerController`) on disconnect, and exits safely after a 12s zero-traffic background reconnect window.
 - **Elastic Dual-WebView & 3-Way Running Modes:**
   - **Dual / Gemini-Only / AGY-Only Modes:** Switch freely in Quick Settings. Single-engine modes completely destroy the unused WebView to save memory, hide the floating switcher, and subtly integrate GemOrbit Quick Settings into the web app's Settings menu (plus a launcher shortcut).
   - **Focus-Morph Floating Switcher & Launch Animation:** Zero vertical screen cost, OLED light/dark adaptive, drag-to-dock with API 29+ `setSystemGestureExclusionRects()` so it never conflicts with edge-swipe back. Tap to switch in 0ms; long-press to open the native OLED-adaptive **Quick Settings** card.
@@ -46,7 +46,7 @@
   - **On-Demand Foreground Service (`specialUse`) & 0ms VPN Gatekeeper:** Only runs while backgrounded with active tasks under an active app-default VPN and stops immediately at 0ms on returning to foreground, on task removal (`stopWithTask="true"`, `START_NOT_STICKY`, `onTaskRemoved()`), or if `TRANSPORT_VPN` drops (0ms, 0 traffic). Zero boot receivers, WorkManager, JobScheduler, or AlarmManager.
 - **Flexible Download Modes, Built-In Downloads Viewer & Smart Media/Links:**
   - **3 Download Modes (Configurable in Quick Settings):**
-    - **In-app (Default):** Saves HTTP and `blob:`/`data:` files cleanly into `Download/GemOrbit/` with clickable completion notifications.
+    - **In-app (Default):** Downloads HTTP(S) and `blob:`/`data:` files strictly inside GemOrbit's own process (never leaking Google cookies through system `DownloadManager` UID) into `Download/GemOrbit/` with live progress and clickable completion notifications.
     - **Save as:** Uses Android's native Storage Access Framework (`ACTION_CREATE_DOCUMENT`) to pick destination folder & filename while preserving session cookies and per-app proxy routing.
     - **Default Browser:** Opens `http(s)` downloads directly in your system default browser; automatically captures `blob:`/`data:` files and hands them off via `FileProvider`.
   - **Built-In "My Downloads" Viewer:** Accessible right from Quick Settings (`Downloads ›`), displaying `Download/GemOrbit/` path, live download progress & status, one-tap open/share, and direct jump to System Downloads.

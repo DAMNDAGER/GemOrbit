@@ -42,10 +42,14 @@ import java.util.Locale;
 /**
  * Unified download & media handoff engine for GemOrbit:
  * - 3 configurable download modes (In-app Download/GemOrbit/, SAF Save As, System Default Browser)
- * - Authenticated HTTP streaming for SAF Save As & image sharing (preserves cookies + per-app proxy)
+ * - 100% in-process VPN-routed HTTP streaming (never hands Google cookies to system DownloadManager)
  * - Private cache handoff via FileProvider with automatic 24h cache cleanup
  */
 final class OrbitDownloadHelper {
+
+    private interface StreamProgressListener {
+        void onProgress(long downloadedBytes, long totalBytes, String mime);
+    }
 
     private static final String TAG = "GemOrbitDownload";
     private static final String PREFS = "gemini_lite";
@@ -153,7 +157,7 @@ final class OrbitDownloadHelper {
             startSaveAsPicker(PendingSaveAs.forHttp(url, userAgent, referer, safeName, mime));
             return;
         }
-        enqueueHttpDownload(url, userAgent, safeName, mime, referer);
+        downloadHttpInApp(url, userAgent, safeName, mime, referer);
     }
 
     void openUrlInDefaultBrowser(String url) {
@@ -169,48 +173,114 @@ final class OrbitDownloadHelper {
         }
     }
 
-    private void enqueueHttpDownload(String url, String userAgent, String filename, String mime, String referer) {
-        try {
-            Uri source = Uri.parse(url);
-            Log.d(TAG, "DownloadManager: " + url);
-            DownloadManager.Request request = new DownloadManager.Request(source);
-            String cookie = CookieManager.getInstance().getCookie(url);
-            if (cookie != null) request.addRequestHeader("Cookie", cookie);
-            if (userAgent != null && !userAgent.isEmpty()) request.addRequestHeader("User-Agent", userAgent);
-            request.addRequestHeader("Accept", "text/html, application/xhtml+xml, *" + "/" + "*");
-            request.addRequestHeader("Accept-Language", "en-US,en;q=0.7,he;q=0.3");
-            request.addRequestHeader("Referer", (referer != null && !referer.isEmpty()) ? referer : url);
-            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            String location = "Download/" + DOWNLOAD_SUBDIR;
+    /**
+     * Downloads HTTP(S) files strictly inside GemOrbit's own process so traffic always follows
+     * THIS app's per-app VPN route (never leaking cookies through system DownloadManager UID)
+     * and aborts immediately if VPN drops mid-transfer.
+     */
+    private void downloadHttpInApp(String url, String userAgent, String filename, String mime, String referer) {
+        final long now = System.currentTimeMillis();
+        final String recordId = "http_" + now + "_" + filename.hashCode();
+        final String initialLocation = "Download/" + DOWNLOAD_SUBDIR;
+        OrbitDownloadsDialog.updateInAppProgress(recordId, OrbitDownloadsDialog.STATUS_RUNNING, 0L, -1L, null, mime);
+        OrbitDownloadsDialog.record(activity, new OrbitDownloadsDialog.DownloadRecord(
+                recordId,
+                filename,
+                mime,
+                "",
+                -1L,
+                -1L,
+                now,
+                initialLocation
+        ));
+        Toast.makeText(activity, activity.getString(R.string.download_started_in_dir, initialLocation) + "\n" + filename, Toast.LENGTH_SHORT).show();
+
+        new Thread(() -> {
+            Uri pendingMediaUri = null;
+            File legacyFile = null;
+            long[] writtenHolder = new long[1];
+            final long[] lastProgressAt = new long[]{0L};
+            final long[] lastTotalHolder = new long[]{-1L};
+            String effectiveMime = mime;
             try {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                    File sub = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), DOWNLOAD_SUBDIR);
-                    if (!sub.isDirectory()) sub.mkdirs();
+                if (!VpnGuard.isVpnActive()) throw new IOException("VPN Required");
+                StreamProgressListener progressCb = (dl, total, detectedMime) -> {
+                    lastTotalHolder[0] = total;
+                    long t = System.currentTimeMillis();
+                    if (t - lastProgressAt[0] >= 350L) {
+                        lastProgressAt[0] = t;
+                        String m = !cleanMime(detectedMime).isEmpty() ? cleanMime(detectedMime) : mime;
+                        OrbitDownloadsDialog.updateInAppProgress(recordId, OrbitDownloadsDialog.STATUS_RUNNING, dl, total, null, m);
+                    }
+                };
+
+                SavedDownloadResult saved;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    Uri item = insertPendingMediaStoreDownload(filename, mime);
+                    pendingMediaUri = item;
+                    String detected;
+                    try (OutputStream out = activity.getContentResolver().openOutputStream(item)) {
+                        if (out == null) throw new IOException("Cannot open " + item);
+                        detected = streamHttpToOutputStream(url, userAgent, referer, out, writtenHolder, progressCb);
+                    }
+                    String cleanedDetected = cleanMime(detected);
+                    if (!cleanedDetected.isEmpty()) effectiveMime = cleanedDetected;
+                    finalizeMediaStoreDownload(item);
+                    pendingMediaUri = null;
+                    saved = new SavedDownloadResult(queryDisplayName(item, filename), item, "Download/" + DOWNLOAD_SUBDIR);
+                } else {
+                    File root = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                    File dir = new File(root, DOWNLOAD_SUBDIR);
+                    String location = "Download/" + DOWNLOAD_SUBDIR;
+                    if (!dir.isDirectory() && !dir.mkdirs()) {
+                        dir = root;
+                        location = "Download";
+                        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create " + dir);
+                    }
+                    int dot = filename.lastIndexOf('.');
+                    String base = dot > 0 ? filename.substring(0, dot) : filename;
+                    String extension = dot > 0 ? filename.substring(dot) : "";
+                    File file = new File(dir, filename);
+                    for (int i = 1; file.exists(); i++) file = new File(dir, base + " (" + i + ")" + extension);
+                    legacyFile = file;
+                    String detected;
+                    try (FileOutputStream out = new FileOutputStream(file)) {
+                        detected = streamHttpToOutputStream(url, userAgent, referer, out, writtenHolder, progressCb);
+                    }
+                    legacyFile = null;
+                    String cleanedDetected = cleanMime(detected);
+                    if (!cleanedDetected.isEmpty()) effectiveMime = cleanedDetected;
+                    MediaScannerConnection.scanFile(activity, new String[]{file.getAbsolutePath()},
+                            effectiveMime.isEmpty() ? null : new String[]{effectiveMime}, null);
+                    Uri contentUri = null;
+                    try {
+                        contentUri = FileProvider.getUriForFile(activity, activity.getPackageName() + ".fileprovider", file);
+                    } catch (Exception ignored) {
+                    }
+                    saved = new SavedDownloadResult(file.getName(), contentUri, location);
                 }
-                request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, DOWNLOAD_SUBDIR + "/" + filename);
-            } catch (Exception subErr) {
-                Log.w(TAG, "[enqueueHttpDownload] subfolder fallback", subErr);
-                location = "Download";
-                request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename);
+
+                OrbitDownloadsDialog.updateRecordCompletion(
+                        activity, recordId, saved.filename, effectiveMime, saved.uri, writtenHolder[0], saved.location);
+                NotificationHelper.postDownloadCompleteNotification(activity, saved.filename, saved.uri, effectiveMime, saved.location);
+                final String msg = activity.getString(R.string.download_saved_in_dir, saved.location) + "\n" + saved.filename;
+                activity.runOnUiThread(() -> Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show());
+            } catch (Exception e) {
+                if (pendingMediaUri != null) {
+                    try {
+                        activity.getContentResolver().delete(pendingMediaUri, null, null);
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (legacyFile != null && legacyFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    legacyFile.delete();
+                }
+                OrbitDownloadsDialog.updateInAppProgress(
+                        recordId, OrbitDownloadsDialog.STATUS_FAILED, writtenHolder[0], lastTotalHolder[0], null, effectiveMime);
+                downloadFailed(e);
             }
-            DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
-            if (dm == null) throw new IOException("DownloadManager unavailable");
-            long dmId = dm.enqueue(request);
-            long now = System.currentTimeMillis();
-            OrbitDownloadsDialog.record(activity, new OrbitDownloadsDialog.DownloadRecord(
-                    "dm_" + dmId + "_" + now,
-                    filename,
-                    mime,
-                    "",
-                    dmId,
-                    -1L,
-                    now,
-                    location
-            ));
-            Toast.makeText(activity, activity.getString(R.string.download_started_in_dir, location) + "\n" + filename, Toast.LENGTH_SHORT).show();
-        } catch (Exception e) {
-            downloadFailed(e);
-        }
+        }).start();
     }
 
     void onBlobReceived(String json) {
@@ -274,7 +344,7 @@ final class OrbitDownloadHelper {
                 outFile = new File(dir, safe);
                 String detectedMime;
                 try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                    detectedMime = streamHttpToOutputStream(url, userAgent, referer, fos, null);
+                    detectedMime = streamHttpToOutputStream(url, userAgent, referer, fos, null, null);
                 }
                 String effectiveMime = !cleanMime(detectedMime).isEmpty()
                         ? cleanMime(detectedMime)
@@ -425,7 +495,7 @@ final class OrbitDownloadHelper {
                     long[] countHolder = new long[1];
                     try (OutputStream out = activity.getContentResolver().openOutputStream(destUri)) {
                         if (out == null) throw new IOException("Cannot open destination URI");
-                        streamHttpToOutputStream(task.httpUrl, task.userAgent, task.referer, out, countHolder);
+                        streamHttpToOutputStream(task.httpUrl, task.userAgent, task.referer, out, countHolder, null);
                     }
                     writtenBytes = countHolder[0];
                 }
@@ -481,7 +551,8 @@ final class OrbitDownloadHelper {
             String userAgent,
             String referer,
             OutputStream out,
-            long[] bytesWrittenOut
+            long[] bytesWrittenOut,
+            StreamProgressListener progressListener
     ) throws IOException {
         String currentUrl = startUrl;
         HttpURLConnection conn = null;
@@ -511,13 +582,20 @@ final class OrbitDownloadHelper {
                     throw new IOException("HTTP " + code);
                 }
                 String contentType = conn.getContentType();
+                long totalLen = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                        ? getContentLengthLongApi24(conn)
+                        : conn.getContentLength();
                 long total = 0L;
                 try (InputStream in = conn.getInputStream()) {
                     byte[] buf = new byte[16384];
                     int n;
                     while ((n = in.read(buf)) >= 0) {
+                        if (!VpnGuard.isVpnActive()) throw new IOException("VPN Required");
                         out.write(buf, 0, n);
                         total += n;
+                        if (progressListener != null) {
+                            progressListener.onProgress(total, totalLen, contentType);
+                        }
                     }
                 }
                 if (bytesWrittenOut != null && bytesWrittenOut.length > 0) {
@@ -640,6 +718,35 @@ final class OrbitDownloadHelper {
         if (reason.length() > 90) reason = reason.substring(0, 90);
         final String text = activity.getString(R.string.download_failed) + ": " + reason;
         activity.runOnUiThread(() -> Toast.makeText(activity, text, Toast.LENGTH_LONG).show());
+    }
+
+    @TargetApi(Build.VERSION_CODES.N)
+    private static long getContentLengthLongApi24(HttpURLConnection conn) {
+        return conn.getContentLengthLong();
+    }
+
+    @TargetApi(Build.VERSION_CODES.Q)
+    private Uri insertPendingMediaStoreDownload(String filename, String mime) throws IOException {
+        ContentResolver resolver = activity.getContentResolver();
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
+        if (mime != null && !mime.isEmpty()) values.put(MediaStore.Downloads.MIME_TYPE, mime);
+        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + DOWNLOAD_SUBDIR);
+        values.put(MediaStore.Downloads.IS_PENDING, 1);
+        Uri item = resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+        if (item == null && mime != null && !mime.isEmpty()) {
+            values.remove(MediaStore.Downloads.MIME_TYPE);
+            item = resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+        }
+        if (item == null) throw new IOException("MediaStore insert failed for " + filename);
+        return item;
+    }
+
+    @TargetApi(Build.VERSION_CODES.Q)
+    private void finalizeMediaStoreDownload(Uri item) {
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Downloads.IS_PENDING, 0);
+        activity.getContentResolver().update(item, values, null, null);
     }
 
     @TargetApi(Build.VERSION_CODES.Q)
